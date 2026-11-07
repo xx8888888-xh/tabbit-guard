@@ -46,7 +46,11 @@ python -m venv .venv
 
 ### 1.1 直接分发（双击就跑，不需要 Python）
 
-`dist\TabbitGuard\` 是冻结好的分发目录，**整个文件夹拷给对方就能用**，不需要装 Python、不用建 venv：
+`%LOCALAPPDATA%\Programs\TabbitGuard\` 是**固定安装目录**（当前用户级，不需要管理员），
+**整个文件夹拷给对方就能用**，不需要装 Python、不用建 venv。
+
+> 位置刻意不放在源码仓库或临时工作目录里：那些目录可能被清理/改名，而开机自启项与桌面快捷方式
+> 指向的是绝对路径，目标一消失就会静默失效。安装目录跟着用户账户走，删仓库不影响它。
 
 | 文件 | 作用 |
 |---|---|
@@ -54,17 +58,17 @@ python -m venv .venv
 | `run_guard.bat` | 双击入口（等同双击 exe，先验密码再拉起浏览器） |
 | `assets\guard-screen.html` + `guard-screen.manifest.json` | 新界面（自检会核对体积/版本/哈希清单） |
 | `assets\icons\app-icon.ico`、`assets\fonts\…` | 图标与字体 |
-| `使用说明.txt` | 3 分钟上手（含“想开机自启就把快捷方式放 shell:startup”） |
+| `使用说明.txt` | 3 分钟上手 |
 | `_internal\` | 运行时依赖（Python/PyWebView/pythonnet 等，不含源码、测试、venv） |
 
-重新打包：
+重新打包（**直接写进安装目录**；守门员在跑时会先拦下来，避免删一半留下坏目录）：
 
 ```powershell
-.\.venv\Scripts\python.exe tools\build_dist.py            # 构建 + 目录结构检查 + 用 dist 里的 exe 自检/离屏渲染
+.\.venv\Scripts\python.exe tools\build_dist.py            # 构建 + 目录结构检查 + 用安装目录里的 exe 自检/离屏渲染
 .\.venv\Scripts\python.exe tools\build_dist.py --no-selftest
 ```
 
-本机实测：目录 55.0 MB（1029 个文件），exe 7.1 MB；`dist-selfcheck.txt` 记录冻结程序四项自检 4/4、离屏渲染 863 KB PNG。
+本机实测：目录 55.21 MB（1030 个文件），exe 7.1 MB；`dist-selfcheck.txt` 记录冻结程序四项自检 4/4、离屏渲染 863 KB PNG。
 目录里不含 `tests` / `tools` / `.venv` / `requirements.txt` / 源码 `.py`（构建脚本会自动断言）。
 
 ---
@@ -200,8 +204,8 @@ idle --可见窗口--> counting --到 20 min--> interrupt --延长 1~5 min--> ex
 作用域天然是当前用户——**不碰 HKLM、不触发 UAC**。
 
 ```powershell
-.\dist\TabbitGuard\TabbitGuard.exe --install-autostart     # 安装（用户级）
-.\dist\TabbitGuard\TabbitGuard.exe --uninstall-autostart   # 移除
+& "$env:LOCALAPPDATA\Programs\TabbitGuard\TabbitGuard.exe" --install-autostart     # 安装（用户级）
+& "$env:LOCALAPPDATA\Programs\TabbitGuard\TabbitGuard.exe" --uninstall-autostart   # 移除
 ```
 
 源码环境用 `.\.venv\Scripts\python.exe run.py --install-autostart`（写入的是 pythonw + run.py --hidden）。
@@ -210,18 +214,20 @@ idle --可见窗口--> counting --到 20 min--> interrupt --延长 1~5 min--> ex
 ### 3.4 桌面快捷方式指向包装层
 
 ```powershell
-.\dist\TabbitGuard\TabbitGuard.exe --install-shortcut
+& "$env:LOCALAPPDATA\Programs\TabbitGuard\TabbitGuard.exe" --install-shortcut
 ```
 
-它会把桌面所有指向 `Tabbit Browser.exe` 的 `.lnk` 改成指向包装层 + `--launch-browser`
-（没有就新建 `Tabbit Browser.lnk`）；双击后先出密码窗，通过后才拉起浏览器。
+它会把**桌面 / 公共桌面 / 开始菜单**里所有指向 `Tabbit Browser.exe` 的 `.lnk` 改成指向包装层
++ `--launch-browser`（没有就新建桌面 `Tabbit Browser.lnk`）；双击后先出密码窗，通过后才拉起浏览器。
+改写后会回读校验：公共桌面这类当前用户没有写权限的链接会输出 `SKIP …（需手动删除）`，
+不会假装成功。
 
 ### 3.5 设置密码（只读 stdin，不接受 argv/env）
 
 **由用户本人执行一次**，命令里不要带密码：
 
 ```powershell
-.\dist\TabbitGuard\TabbitGuard.exe --set-password
+& "$env:LOCALAPPDATA\Programs\TabbitGuard\TabbitGuard.exe" --set-password
 # 或源码： .\.venv\Scripts\python.exe run.py --set-password
 ```
 
@@ -450,8 +456,8 @@ tools/
 ```powershell
 .\.venv\Scripts\python.exe tools\acceptance.py --rounds 3            # WebView2 后端（源码）
 .\.venv\Scripts\python.exe tools\acceptance.py --rounds 1 --backend tk  # tkinter 兜底
-.\.venv\Scripts\python.exe tools\acceptance.py --exe dist\TabbitGuard\TabbitGuard.exe --rounds 3  # 分发 exe
-.\.venv\Scripts\python.exe tools\acceptance.py --exe dist\TabbitGuard\TabbitGuard.exe --only J    # 只跑新用户首跑
+.\.venv\Scripts\python.exe tools\acceptance.py --exe "$env:LOCALAPPDATA\Programs\TabbitGuard\TabbitGuard.exe" --rounds 3  # 安装目录里的 exe
+.\.venv\Scripts\python.exe tools\acceptance.py --exe "$env:LOCALAPPDATA\Programs\TabbitGuard\TabbitGuard.exe" --only J    # 只跑新用户首跑
 .\.venv\Scripts\python.exe tools\acceptance.py --reset              # 清空验收工作目录
 ```
 
@@ -468,7 +474,7 @@ acceptance.py --rounds 3               → 3 轮 × 13/13 PASS
                                          场景 B 6/6 · C 5/5 · D 3/3 · E 6/6 · F 3/3 PASS
                                          场景 G 4/4 · H 4/4 · I 4/4 · J 6/6 · K 5/5 PASS
                                          合计 85/85 步，验收结论 PASS
-acceptance.py --rounds 3 --exe dist\TabbitGuard\TabbitGuard.exe
+acceptance.py --rounds 3 --exe "$env:LOCALAPPDATA\Programs\TabbitGuard\TabbitGuard.exe"
                                        → 3 轮 × 13/13 + B 6/6 · C 5/5 · D 3/3 · E 6/6 · F 3/3
                                          + G 4/4 · H 4/4 · I 4/4 + J 6/6 + K 5/5
                                          合计 85/85 步，验收结论 PASS（冻结程序，非源码）
@@ -593,7 +599,7 @@ I 休眠→唤醒首次打断
 | [docs/fullscreen-overlay.png](docs/fullscreen-overlay.png) | 场景 G：下面压着 topmost + `WS_POPUP` + 1920×1080 的「全屏视频」窗口，打断层仍然整屏渲染，按钮区可点（1920×1080） |
 | [docs/mixed-dpi-overlay.png](docs/mixed-dpi-overlay.png) | 场景 H：活跃屏是 150% DPI 的副屏，覆盖层只铺这块竖屏（960×1080），界面按 CSS 640 宽排版、无跨屏拼接 |
 | [docs/acceptance.txt](docs/acceptance.txt) | Web 后端（源码）3 轮 × 13/13 + 场景 B 6/6 + C 5/5 + D 3/3 + E 6/6 + F 3/3 + G 4/4 + H 4/4 + I 4/4 全 PASS |
-| [docs/acceptance-exe.txt](docs/acceptance-exe.txt) | **冻结后的 `dist\TabbitGuard\TabbitGuard.exe`** 跑 3 轮 × 13/13 + B 6/6 + C 5/5 + D 3/3 + E 6/6 + F 3/3 + G 4/4 + H 4/4 + I 4/4 + **J 新用户首跑 6/6** + **K 导出诊断包 5/5**，合计 85/85 步 PASS |
+| [docs/acceptance-exe.txt](docs/acceptance-exe.txt) | **冻结后的安装目录 exe（`%LOCALAPPDATA%\Programs\TabbitGuard\TabbitGuard.exe`）** 跑 3 轮 × 13/13 + B 6/6 + C 5/5 + D 3/3 + E 6/6 + F 3/3 + G 4/4 + H 4/4 + I 4/4 + **J 新用户首跑 6/6** + **K 导出诊断包 5/5**，合计 85/85 步 PASS |
 | [docs/script-e2e.txt](docs/script-e2e.txt) | **时间压缩剧本**：场景 L 18/18（20 秒代表 20 分钟：到点打断→5 分钟应急→延长 1/2/3/4/5→再打断→三问阻断→答题退出）+ 场景 M 6/6（真实发生过的 +10h35m45s 时钟跳变容错）；源码与新冻结 exe 各跑一遍，exe 24/24 PASS |
 | [docs/acceptance-src-lm.txt](docs/acceptance-src-lm.txt) / [docs/acceptance-exe-lm.txt](docs/acceptance-exe-lm.txt) | 场景 L+M 的原始输出（源码 / 本轮新冻结 exe，各 24/24） |
 | [docs/diagnostics-sample.zip](docs/diagnostics-sample.zip) | 场景 K 导出的真实诊断包（8 个条目，含 177 KB 打断画面截图；配置里的假 `sk-FAKE-…` 令牌与 `hunter2` 密码已剔除，背景图路径保留） |

@@ -5,7 +5,7 @@
 
 用法：
   .\\.venv\\Scripts\\python.exe tools\\real_chain.py
-  .\\.venv\\Scripts\\python.exe tools\\real_chain.py --exe dist\\TabbitGuard\\TabbitGuard.exe
+  .\\.venv\\Scripts\\python.exe tools\\real_chain.py --exe "%LOCALAPPDATA%\\Programs\\TabbitGuard\\TabbitGuard.exe"
 
 安全：
 - 密码只用假固定值（三段拼接，仓库里没有连续明文），只经内存与测试控制通道传递；
@@ -139,9 +139,15 @@ def _close_windows(pids: set[int]) -> int:
     return n
 
 
+def _installed_exe() -> Path:
+    """默认用安装目录里的冻结程序（与 Run 值/桌面快捷方式同一个目标）。"""
+    base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    return base / "Programs" / "TabbitGuard" / "TabbitGuard.exe"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--exe", default=str(ROOT / "dist" / "TabbitGuard" / "TabbitGuard.exe"))
+    ap.add_argument("--exe", default=str(_installed_exe()))
     ap.add_argument("--browser-exe", default="")
     ap.add_argument("--keep", action="store_true")
     args = ap.parse_args()

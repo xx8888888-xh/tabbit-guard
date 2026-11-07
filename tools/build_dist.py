@@ -1,4 +1,4 @@
-"""把项目冻结成可直接分发的目录 dist\\TabbitGuard\\（无需 Python / .venv）。
+"""把项目冻结成可直接分发的目录 %LOCALAPPDATA%\\Programs\\TabbitGuard\\（无需 Python / .venv）。
 
   .\\.venv\\Scripts\\python.exe tools\\build_dist.py
   .\\.venv\\Scripts\\python.exe tools\\build_dist.py --no-selftest
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -18,7 +19,10 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DIST_ROOT = ROOT / "dist"
+# 安装位置固定在当前用户的 Programs 下：仓库/临时工作目录可能被清理或改名，
+# 自启项与快捷方式一旦指过去就会静默失效，所以构建产物直接落在安装目录。
+INSTALL_ROOT = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "Programs"
+DIST_ROOT = INSTALL_ROOT
 DIST = DIST_ROOT / "TabbitGuard"
 BUILD = ROOT / "build" / "pyinstaller"
 ICO = ROOT / "assets" / "icons" / "app-icon.ico"
@@ -129,12 +133,26 @@ def _run(cmd: list[str], cwd: Path | None = None) -> int:
     return subprocess.call(cmd, cwd=str(cwd or ROOT))
 
 
+def _install_running() -> bool:
+    """安装目录里的程序正在跑 → 文件被占用，删一半会留下坏目录，先挡住。"""
+    try:
+        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq TabbitGuard.exe", "/FO", "CSV"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        return False
+    return any("TabbitGuard.exe" in line for line in out.splitlines()[1:])
+
+
 def build() -> int:
     if not ICO.exists():
         print(f"缺图标：{ICO}")
         return 1
-    if DIST_ROOT.exists():
-        shutil.rmtree(DIST_ROOT, ignore_errors=True)
+    if _install_running():
+        print("安装目录里的 TabbitGuard.exe 正在运行（会被文件占用打断打包）。")
+        print("请先退出守门员（托盘右键 → 关闭程序 → 答完三问），再重跑。")
+        return 1
+    if DIST.exists():
+        shutil.rmtree(DIST, ignore_errors=True)
     if BUILD.exists():
         shutil.rmtree(BUILD, ignore_errors=True)
     BUILD.mkdir(parents=True, exist_ok=True)

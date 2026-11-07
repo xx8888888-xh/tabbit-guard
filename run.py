@@ -291,43 +291,60 @@ def _autostart(enable: bool) -> int:
 
 def _wrapper_paths() -> tuple[str, str, str]:
     """返回 (包装层 exe, 工作目录, 图标)；冻结版用 exe 本体，源码版用根目录的 TabbitGuard.exe。"""
-    icon = str(ROOT / "assets" / "icons" / "app-icon.ico")
     if getattr(sys, "frozen", False):
+        # 冻结后 __file__ 在 _internal 下，资源在 exe 同级目录
         exe = Path(sys.executable)
-        return str(exe), str(exe.parent), icon
+        icon = exe.parent / "assets" / "icons" / "app-icon.ico"
+        if not icon.exists():
+            icon = exe
+        return str(exe), str(exe.parent), str(icon)
     exe = ROOT / "TabbitGuard.exe"
-    return str(exe), str(ROOT), icon
+    icon = ROOT / "assets" / "icons" / "app-icon.ico"
+    return str(exe), str(ROOT), str(icon)
 
 
 def _install_shortcut() -> int:
-    """把桌面“Tabbit Browser”快捷方式改成指向包装层（先过密码，再拉起浏览器）。"""
+    """把桌面/公共桌面/开始菜单里指向浏览器本体的快捷方式改成指向包装层（先过密码再拉起）。"""
     exe, workdir, icon = _wrapper_paths()
     if not Path(exe).exists():
         print(f"找不到包装层 {exe}，先运行 tools/build_exe.py 或 tools/build_dist.py。")
         return 1
     script = f"""
-$desktop = [Environment]::GetFolderPath('Desktop')
+$dirs = @(
+    [Environment]::GetFolderPath('Desktop'),
+    [Environment]::GetFolderPath('CommonDesktopDirectory'),
+    [Environment]::GetFolderPath('Programs'),
+    [Environment]::GetFolderPath('CommonPrograms')
+)
 $ws = New-Object -ComObject WScript.Shell
 $exe = '{exe}'
 $work = '{workdir}'
 $icon = '{icon}'
 $hits = @()
-Get-ChildItem -LiteralPath $desktop -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object {{
-    $sc = $ws.CreateShortcut($_.FullName)
-    $t = $sc.TargetPath
-    if ($t -and (Split-Path -Leaf $t) -ieq 'Tabbit Browser.exe') {{
-        $hits += ('BEFORE ' + $_.Name + ' -> ' + $t)
-        $sc.TargetPath = $exe
-        $sc.Arguments = '--launch-browser'
-        $sc.WorkingDirectory = $work
-        $sc.IconLocation = $icon
-        $sc.Description = '打开 Tabbit 浏览器（先输入密码）'
-        $sc.Save()
-        $hits += ('AFTER  ' + $_.Name + ' -> ' + $exe + ' --launch-browser')
+foreach ($d in $dirs) {{
+    if (-not (Test-Path $d)) {{ continue }}
+    Get-ChildItem -LiteralPath $d -Recurse -Filter *.lnk -File -ErrorAction SilentlyContinue | ForEach-Object {{
+        $sc = $ws.CreateShortcut($_.FullName)
+        $t = $sc.TargetPath
+        if ($t -and (Split-Path -Leaf $t) -ieq 'Tabbit Browser.exe') {{
+            $hits += ('BEFORE ' + $_.FullName + ' -> ' + $t)
+            $sc.TargetPath = $exe
+            $sc.Arguments = '--launch-browser'
+            $sc.WorkingDirectory = $work
+            $sc.IconLocation = $icon
+            $sc.Description = '打开 Tabbit 浏览器（先输入密码）'
+            $sc.Save()
+            $verify = $ws.CreateShortcut($_.FullName)
+            if ($verify.TargetPath -ine $exe) {{
+                $hits += ('SKIP   ' + $_.FullName + ' （当前用户无写权限，需手动删除该快捷方式）')
+            }} else {{
+                $hits += ('AFTER  ' + $_.FullName + ' -> ' + $exe + ' --launch-browser')
+            }}
+        }}
     }}
 }}
 if ($hits.Count -eq 0) {{
-    $lnk = Join-Path $desktop 'Tabbit Browser.lnk'
+    $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Tabbit Browser.lnk'
     $sc = $ws.CreateShortcut($lnk)
     $sc.TargetPath = $exe
     $sc.Arguments = '--launch-browser'
@@ -335,7 +352,7 @@ if ($hits.Count -eq 0) {{
     $sc.IconLocation = $icon
     $sc.Description = '打开 Tabbit 浏览器（先输入密码）'
     $sc.Save()
-    $hits += ('CREATED Tabbit Browser.lnk -> ' + $exe + ' --launch-browser')
+    $hits += ('CREATED ' + $lnk + ' -> ' + $exe + ' --launch-browser')
 }}
 $hits | ForEach-Object {{ Write-Output $_ }}
 """
