@@ -1,0 +1,134 @@
+"""检测层单测：进程只做预筛、可见窗口才是判据、多实例去重、最小化、关窗后进程常驻。"""
+from __future__ import annotations
+
+from guard.config import Config
+from guard.detect import ProcessSample, WindowSample, evaluate, normalize_process_name
+
+TABBIT = "Tabbit Browser.exe"
+MAIN = 100
+
+
+def procs(n=1, name=TABBIT):
+    """n 个浏览器进程：第 1 个是主进程，其余是 renderer 之类的子进程。"""
+    return [ProcessSample(pid=MAIN + i, name=name, parent=MAIN if i else 0) for i in range(n)]
+
+
+def wins(n=1, minimized=False, cls="Chrome_WidgetWin_1"):
+    return [WindowSample(hwnd=10 + i, pid=MAIN, title="哔哩哔哩 - Tabbit", cls=cls, minimized=minimized)
+            for i in range(n)]
+
+
+def test_normalize_name():
+    assert normalize_process_name("Tabbit Browser.exe") == "tabbit browser"
+    assert normalize_process_name("  TABBIT BROWSER  ") == "tabbit browser"
+
+
+def test_no_process():
+    p = evaluate([], wins(), Config())
+    assert p.detected is False and p.counts is False and p.reason == "进程不存在"
+
+
+def test_running_with_window():
+    p = evaluate(procs(), wins(), Config())
+    assert p.detected and p.counts
+    assert p.window_count == 1
+    assert p.title.endswith("Tabbit")
+
+
+def test_process_without_window_is_closed():
+    """关掉所有窗口后进程仍常驻（实测 1 小时后还在）→ 必须判定为已关闭、停止计时。"""
+    p = evaluate(procs(9), [], Config())
+    assert p.running is True          # 预筛仍 True
+    assert p.detected is False        # 但没有窗口 = 不在看
+    assert p.counts is False
+    assert "无可见窗口" in p.reason
+
+
+def test_child_processes_do_not_create_window():
+    """renderer 子进程有窗口也算（窗口按 pid 归属判定），但实例数仍为 1。"""
+    p = evaluate(procs(9), wins(), Config())
+    assert p.detected is True
+    assert p.instances == 1           # 9 个进程 → 1 个主进程
+    assert len(p.pids) == 9
+
+
+def test_instances_dedup_two_browsers():
+    two = procs(3) + [ProcessSample(pid=200, name=TABBIT), ProcessSample(pid=201, name=TABBIT, parent=200)]
+    w = wins(1) + [WindowSample(hwnd=20, pid=200, title="另一个窗口 - Tabbit", cls="Chrome_WidgetWin_1")]
+    p = evaluate(two, w, Config())
+    assert p.detected is True
+    assert p.instances == 2           # 两个主进程（但 counts 依然是布尔量，只算一份）
+    assert p.counts is True
+
+
+def test_other_window_class_filtered():
+    p = evaluate(procs(), wins(cls="NotTabbitWindow"), Config())
+    # 类名过滤没命中时退回“任意可见窗口”兜底（升级换类名也不至于完全失效）
+    assert p.detected is True
+
+
+def test_window_of_unrelated_process_ignored():
+    p = evaluate(procs(), [WindowSample(hwnd=99, pid=2024, title="Chrome 窗口", cls="Chrome_WidgetWin_1")],
+                 Config())
+    assert p.detected is False and p.counts is False
+
+
+def test_running_without_window_when_not_required():
+    p = evaluate(procs(), [], Config(require_window=False))
+    assert p.detected is True and p.counts is True
+
+
+def test_minimized_counts_by_default():
+    p = evaluate(procs(), wins(minimized=True), Config())
+    assert p.detected and p.all_minimized and p.counts
+    assert p.reason == "窗口已最小化"
+
+
+def test_minimized_configurable():
+    p = evaluate(procs(), wins(minimized=True), Config(count_when_minimized=False))
+    assert p.detected is True and p.counts is False
+
+
+def test_multiple_windows_count_once():
+    p = evaluate(procs(4), wins(4), Config())
+    assert p.window_count == 4
+    assert p.counts is True
+
+
+def test_other_process_ignored():
+    p = evaluate([ProcessSample(pid=1, name="chrome.exe")], wins(), Config())
+    assert p.detected is False
+
+
+def test_custom_process_names():
+    cfg = Config(process_names=["Tabbit", "tabbit browser"])
+    assert evaluate(procs(name="TABBIT.EXE"), wins(), cfg).detected is True
+
+
+def test_config_normalized():
+    cfg = Config().normalized()
+    assert cfg.process_names == ["tabbit browser", "tabbit"]
+    assert cfg.window_classes == ["Chrome_WidgetWin_1"]
+
+
+def test_live_tabbit_sample_if_running():
+    """本机真实探测（Tabbit 没开时跳过）：验证实测进程名/窗口类名可用。
+
+    注意：窗口全部关掉后，Tabbit 主进程 + 子进程仍常驻（实测 1 小时后仍在），
+    此时 detected 必须为 False —— 这正是「进程=预筛、窗口=判据」的意义。
+    """
+    import pytest
+
+    from guard import detect as D
+
+    cfg = Config()
+    samples = D.sample_processes()
+    if not any(D.normalize_process_name(p.name) in cfg.process_names for p in samples):
+        pytest.skip("本机当前没有运行 Tabbit Browser")
+    p = D.detect(cfg)
+    assert p.running is True
+    assert p.instances >= 1
+    if p.detected:
+        assert p.title
+    else:
+        assert "无可见窗口" in p.reason or "最小化" in p.reason

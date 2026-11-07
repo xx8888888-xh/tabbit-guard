@@ -1,0 +1,71 @@
+Tabbit Guard 诊断包 · 实测记录
+================================
+时间：2026-11-07 06:47（场景 K，冻结程序 dist\TabbitGuard\TabbitGuard.exe，非源码）
+入口：托盘右键「导出诊断包…」/ 面板底部按钮 / `run.py --export-diagnostics [DIR]`
+行为：选目录（默认桌面）→ 只写本地 zip（不联网、不上传）→ 托盘通知 + 面板显示完整路径
+
+== 导出路径 ==
+C:\Users\xx\AppData\Local\Temp\tabbit_guard_acceptance\diagnostics\out\TabbitGuard-diagnostics-20261107-064717.zip
+181,609 字节
+同一次导出的副本：docs\diagnostics-sample.zip（可直接解压查看）
+
+== zip 内容清单（8 个条目）==
+logs/guard.log                        2,027 字节
+events.jsonl                          1,923 字节（最近 7 天，9 条）
+config.sanitized.json                   544 字节（已脱敏）
+selfcheck.json                          953 字节（4/4 全部通过）
+ui-version.json                         426 字节（1.0.0+8c32b7b2e08e，sha256 与清单一致）
+system.json                           1,452 字节（Windows-10-10.0.19045-SP0 / WebView2 150.0.4078.83 / 1 块显示器 1920x1080@96dpi / 虚拟桌面 1920x1080）
+screenshot-last-interrupt.png       177,265 字节（1280x720，PrintWindow 抓程序自己的全屏层）
+README.txt                            1,271 字节（三句话 + 清单 + 缺失项 + 脱敏说明）
+
+== README.txt 的三句话（原文）==
+1) 这是 Tabbit Guard 在本机自动生成的排障资料包，只保存在你选择的目录，不会上传。
+2) 它是给维护者看的：用来复现和定位“没弹/黑屏/计时不对/退出异常”等问题。
+3) 包内包含日志、最近 7 天的计时与打断事件、脱敏后的配置、自检结果、界面版本与哈希、系统与显示器信息，
+   以及最近一次打断画面截图（只截程序自己的全屏层，不含你屏幕上的其它内容；没有就标注缺失）。
+
+== guard.log 里有用的东西（节选）==
+2026-11-07 06:47:02 INFO tabbit.guard: 启动：数据目录=...\diagnostics\data 后端=web 自检=4/4 全部通过 冻结=True
+2026-11-07 06:47:12 WARNING tabbit.overlay: host: [pywebview] Exception occurred during on_script_notify
+2026-11-07 06:47:12 WARNING tabbit.overlay: host: json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+2026-11-07 06:47:12 WARNING tabbit.overlay: host: [host 72915.55] ready: hwnd=5965950 webview2=150.0.4078.83
+2026-11-07 06:47:13 INFO tabbit.guard: 打断 #1：后端=web
+（宿主 stderr 现在直接落进 guard.log —— 黑屏类故障的线索不会再丢在控制台里）
+
+== 脱敏验证（配置里故意塞了假凭据）==
+注入的原始 config.json：
+  api_token = "sk-FAKE-0123456789abcdef"
+  nested_secrets = {"password": "hunter2", "keep": 1}
+  background_image = "C:\Users\xx\Pictures\bg.png"
+
+结果：
+  - 剔除键：api_token（整键）、nested_secrets（整键，里面的 password 一并消失）
+  - zip 内所有文本条目里搜 "sk-FAKE" → 0 次；搜 "hunter2" → 0 次
+  - background_image 路径原样保留（复现需要知道背景图在哪）
+  - 原 config.json 没有被改动；zip 里只有一份脱敏副本 config.sanitized.json
+  - README 里写明「已剔除 2 个疑似凭据字段：api_token、nested_secrets」
+  - 脱敏规则按键名递归：token/secret/password/passwd/pwd/api_key/access_key/private_key/
+    credential/cookie/authorization/auth_token/bearer/session_id/signature（大小写不敏感）
+
+== 缺项不整体失败（空数据目录实测）==
+空目录里没有日志、没有事件、没有配置、从没打断过：zip 仍然生成（5 项基础件齐全），README 原文：
+  - logs/guard.log（程序还没写过日志）
+  - events.jsonl 还不存在（程序还没写过事件）
+  - config.json 还不存在（首次运行尚未保存）
+  - 最近一次打断截图（还没打断过，或截图还没写完）
+（导出本身退出码 0；缺的只是参考材料，不影响打包）
+
+== 界面告知 ==
+- 托盘气泡：「诊断包已导出」+ 完整路径
+- 控制面板一行：诊断包已保存：<路径>（缺失时追加“N 项缺失，已在 README 注明”）
+- 事件 events.jsonl：type=diagnostics_export，含 path/bytes/items/missing/sanitized_removed/days
+- guard.log：diagnostics_export ok：<路径>（字节数、缺失数、剔除字段）
+
+== 断言（自动化）==
+pytest tests/test_diagnostics.py → 9 条：
+  zip 可打开且必需项齐全 / 同秒不覆盖 / 假 token 与密码剔除且路径保留 / 嵌套列表脱敏 /
+  事件按 N 天过滤 / 截图缺失只记缺失 / 全缺项仍成功 / 托盘命令走到同一套逻辑并回传路径 / CLI 导出
+场景 K（冻结 exe）→ 5/5：
+  K1 启动（配置埋假 token）/ K2 打断截图落盘 177,265 字节 / K3 导出并在 status 回传路径 /
+  K4 zip 可打开、8 项齐全、假 token 0 命中 / K5 空目录缺项也打包

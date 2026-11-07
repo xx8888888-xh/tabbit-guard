@@ -1,0 +1,18 @@
+# 构建产物（按要求不入库）
+dist/
+build/
+
+# 虚拟环境
+.venv/
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 开发用启动器（由 tools/build_exe.py 重新生成）
+TabbitGuard.exe
+
+# 密码门禁摘要（实际位于 %LOCALAPPDATA%\TabbitGuard，永不入库）
+gate.dat
+gate.dat.tmp

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="观看守门员">
+  <title>观看守门员 · 角落标记</title>
+  <path d="M12 5.4V2.6" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/>
+  <ellipse cx="10.6" cy="2.5" rx="1.5" ry="0.95" fill="currentColor" transform="rotate(-24 10.6 2.5)"/>
+  <ellipse cx="13.4" cy="2.5" rx="1.5" ry="0.95" fill="currentColor" transform="rotate(24 13.4 2.5)"/>
+  <mask id="guard-eyes">
+    <rect width="24" height="24" fill="#fff"/>
+    <circle cx="8.5" cy="8.1" r="1.48" fill="#000"/>
+    <circle cx="15.5" cy="8.1" r="1.48" fill="#000"/>
+  </mask>
+  <path d="M12 3.6c2.9 0 5.7.36 7.4.9.35.1.6.44.6.78v4.1c0 3.6-3 6.4-8 8.3-5-1.9-8-4.7-8-8.3V5.3c0-.34.25-.68.6-.78 1.7-.54 4.5-.9 7.4-.9Z"
+        fill="currentColor" mask="url(#guard-eyes)"/>
+</svg>

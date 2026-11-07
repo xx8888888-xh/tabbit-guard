@@ -1,0 +1,19 @@
+﻿
+########## 场景J 新用户首次运行 ##########
+
+=== 场景 J：新用户首次运行 ===
+步骤                             结果          耗时  说明
+----------------------------------------------------------------------------------------------------
+J1. 全新 APPDATA 首次启动            PASS     1.08s  pid=16648 数据目录=C:\Users\xx\AppData\Local\Temp\tabbit_guard_acceptance\first-run\appdata\TabbitGuard tick_age=171ms
+J2. 四项自检 → 日志 + 状态行            PASS     0.02s  4/4 全部通过｜webview2=OK；font=OK；config=OK；html=OK｜日志 1 条
+J3. 空数据日汇总不崩                   PASS     1.01s  今日 0 分钟 / 打断 0 / 延长 0；汇总窗口正常，dayview.has_data=False
+J4. 首次打断 + 谁能延长                PASS     6.64s  后端=web，延长 1 分钟已记录并收起界面
+J5. 三问才放行退出                    PASS     5.19s  三个问题答完后进程退出（exit=0，1.2s）
+J6. 首次运行的记录落盘                  PASS     0.00s  quiz JSONL 1 条，答案=(True, True, False)，quit 事件已写，数据在 C:\Users\xx\AppData\Local\Temp\tabbit_guard_acceptance\first-run\appdata\TabbitGuard
+
+=== 总览 ===
+步骤                             结果          耗时  说明
+----------------------------------------------------------------------------------------------------
+场景J 新用户首次运行                    PASS     0.00s  6/6 步通过
+
+验收结论: PASS

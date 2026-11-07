@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "file": "guard-screen.html",
+  "version": "1.0.0+b83e0ae2bd61",
+  "build": "b83e0ae2bd61",
+  "bytes": 230293,
+  "sha256": "8040bf1e55dbf2fbd1bcd71f8096eafb86ad8c27a5eb78b01babc9e1e95ed6af",
+  "markers": [
+    "data-scale",
+    "--scale",
+    "forced-colors",
+    ".photo-glass",
+    "window.GuardScreen.setBackground",
+    "#screen",
+    "data-guard-version"
+  ],
+  "builtAt": "2026-11-07T11:24:36Z"
+}

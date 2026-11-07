@@ -1,0 +1,12 @@
+﻿Tabbit 进程数: 13  pids=[968, 2520, 3088, 3288, 3332, 3816, 3844, 7852, 8848, 12328, 12588, 13188, 14144]
+属主为 Tabbit 的顶层窗口: 8
+  hwnd=263160 pid=3332 cls='Chrome_WidgetWin_0' visible=False iconic=False title=''
+  hwnd=394372 pid=3332 cls='Chrome_StatusTrayWindow' visible=False iconic=False title=''
+  hwnd=197734 pid=3332 cls='Chrome_WidgetWin_0' visible=False iconic=False title=''
+  hwnd=459990 pid=3332 cls='Base_PowerMessageWindow' visible=False iconic=False title=''
+  hwnd=394182 pid=13188 cls='crashpad_SessionEndWatcher' visible=False iconic=False title=''
+  hwnd=132030 pid=3332 cls='MSCTFIME UI' visible=False iconic=False title='MSCTFIME UI'
+  hwnd=525178 pid=3332 cls='IME' visible=False iconic=False title='Default IME'
+  hwnd=328614 pid=13188 cls='IME' visible=False iconic=False title='Default IME'
+
+最终判定: Presence(running=True, has_window=False, counts=False, detected=False, window_count=0, all_minimized=False, instances=1, pids=(968, 2520, 3088, 3288, 3332, 3816, 3844, 7852, 8848, 12328, 12588, 13188, 14144), title='', exe='', reason='无可见窗口（进程常驻 13 个，其中子进程 12 个）')

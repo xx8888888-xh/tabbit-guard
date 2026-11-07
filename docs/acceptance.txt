@@ -1,0 +1,209 @@
+﻿.\.venv\Scripts\python.exe : [overlay-host] [host 67489.56] start: html=C:\Users\xx\Documents\Trae-CN\temp_20261106_05\
+tedx-guard\assets\guard-screen.html bounds=(0, 0, 1920, 1080)
+所在位置 行:15 字符: 3255
++ ... 'Continue'; .\.venv\Scripts\python.exe tools\acceptance.py --rounds 3 ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ([overlay-host] ... 0, 1920, 1080):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+[overlay-host] [host 67494.80] after_start: gui loop up
+[overlay-host] [pywebview] Exception occurred during on_script_notify
+[overlay-host] Traceback (most recent call last):
+[overlay-host]   File "C:\Users\xx\Documents\Trae-CN\temp_20261106_05\tedx-guard\.venv\Lib\site-packages\webview\platfo
+rms\edgechromium.py", line 245, in on_script_notify
+[overlay-host]     func_param = json.loads(func_param)
+[overlay-host]                  ^^^^^^^^^^^^^^^^^^^^^^
+[overlay-host]   File "C:\Program Files\Python311\Lib\json\__init__.py", line 346, in loads
+[overlay-host]     return _default_decoder.decode(s)
+[overlay-host]            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+[overlay-host]   File "C:\Program Files\Python311\Lib\json\decoder.py", line 337, in decode
+[overlay-host]     obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+[overlay-host]                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[overlay-host]   File "C:\Program Files\Python311\Lib\json\decoder.py", line 355, in raw_decode
+[overlay-host]     raise JSONDecodeError("Expecting value", s, err.value) from None
+[overlay-host] json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+[overlay-host] [host 67500.26] ready: hwnd=9832274 webview2=150.0.4078.83
+[overlay] 宿主就绪 11.7s
+[overlay-host] [host 67500.72] cmd=metrics hwnd=9832274 visible=False
+[overlay-host] [host 67501.09] cmd=close hwnd=9832274 visible=False
+[overlay-host] [host 67504.48] start: html=C:\Users\xx\Documents\Trae-CN\temp_20261106_05\tedx-guard\assets\guard-scree
+n.html bounds=(0, 0, 1920, 1080)
+[overlay-host] [host 67507.69] after_start: gui loop up
+[overlay-host] [pywebview] Exception occurred during on_script_notify
+[overlay-host] Traceback (most recent call last):
+[overlay-host]   File "C:\Users\xx\Documents\Trae-CN\temp_20261106_05\tedx-guard\.venv\Lib\site-packages\webview\platfo
+rms\edgechromium.py", line 245, in on_script_notify
+[overlay-host]     func_param = json.loads(func_param)
+[overlay-host]                  ^^^^^^^^^^^^^^^^^^^^^^
+[overlay-host]   File "C:\Program Files\Python311\Lib\json\__init__.py", line 346, in loads
+[overlay-host]     return _default_decoder.decode(s)
+[overlay-host]            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+[overlay-host]   File "C:\Program Files\Python311\Lib\json\decoder.py", line 337, in decode
+[overlay-host]     obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+[overlay-host]                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[overlay-host]   File "C:\Program Files\Python311\Lib\json\decoder.py", line 355, in raw_decode
+[overlay-host]     raise JSONDecodeError("Expecting value", s, err.value) from None
+[overlay-host] json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+[overlay-host] [host 67510.28] ready: hwnd=9832274 webview2=150.0.4078.83
+[overlay] 宿主就绪 6.5s
+[overlay-host] [host 67510.76] cmd=metrics hwnd=9832274 visible=False
+[overlay-host] [host 67510.80] cmd=close hwnd=9832274 visible=False
+
+########## 第 1/3 轮 ##########
+
+=== 第 1 轮结果 ===
+步骤                             结果          耗时  说明
+----------------------------------------------------------------------------------------------------
+1. 启动程序（一条命令）                  PASS     0.49s  pid=17420 端口=47823 已就绪，tick_age=93ms
+2. 模拟 Tabbit 窗口出现 → 计时         PASS     0.51s  标题样本='TEDx Talks - YouTube - Tabbit' 窗口=1 个 阶段=counting
+2a. 锁屏/休眠暂停计时（模拟事件）            PASS     3.83s  锁屏时计时 0.6s，冻结 1.6s 后仍为 0.6s；解锁后继续到 2.1s；事件与 Win32 监听均已验证
+3. 到点全屏打断（置顶/抢焦点/全屏）           PASS    20.16s  后端=web topmost/foreground 已校验 rect=[0, 0, 1920, 1080] 已计时 18.4s
+3a. Alt+F4 模拟（PostMessage WM_CLOSE） PASS     1.41s  WM_CLOSE→hwnd=1509532；进程与覆盖层仍在，close_blocked 已记 1 条
+3b. 多屏与主屏有效区覆盖                 PASS     0.02s  1 台显示器：\\.\DISPLAY1 1920x1080@96dpi/主；主屏有效区 (0, 0, 1920, 1050) 已覆盖
+4. 点击“延长 3 分钟”                 PASS     0.61s  已延长 3 分钟（实得 2.2s，缩放 x0.0150）
+5. 延长到期 → 再次全屏打断               PASS    16.48s  overlay_count=2 第 2 次打断
+6. 关闭 → 被三个问题拦住                PASS     2.44s  点关闭只打开三问；点“真的关掉”被拒绝，已记 close_blocked
+7. 依次回答三个问题                    PASS     2.67s  页面回传 {'q1': True, 'q2': True, 'q3': False, 'ts': '2026-11-06T21:14:08.583Z', 'tsMs': 1793999648583}；quiz JSONL 已写 4 条
+8. 答完 → 记录并退出                  PASS    13.36s  进程已退出（exit=0，用时 13.3s），退出前 overlay_count=2
+9. 日汇总与答案落盘校验                  PASS     0.00s  观看 不足 1 分钟(21.469s≈20.7s,漂移0.77s) 打断 2 次 / 延长 1 次 3 分钟 / 答案 3 条 / quiz good 第2次打断 / 日汇总 4 条记录
+10. 无残留进程/窗口                   PASS     0.00s  应用 pid=17420 已退出；宿主 pid=11368 无残留进程/窗口
+
+########## 第 2/3 轮 ##########
+
+=== 第 2 轮结果 ===
+步骤                             结果          耗时  说明
+----------------------------------------------------------------------------------------------------
+1. 启动程序（一条命令）                  PASS     0.45s  pid=21032 端口=47823 已就绪，tick_age=31ms
+2. 模拟 Tabbit 窗口出现 → 计时         PASS     1.53s  标题样本='TEDx Talks - YouTube - Tabbit' 窗口=1 个 阶段=counting
+2a. 锁屏/休眠暂停计时（模拟事件）            PASS     3.75s  锁屏时计时 1.5s，冻结 1.6s 后仍为 1.5s；解锁后继续到 3.0s；事件与 Win32 监听均已验证
+3. 到点全屏打断（置顶/抢焦点/全屏）           PASS    19.22s  后端=web topmost/foreground 已校验 rect=[0, 0, 1920, 1080] 已计时 18.3s
+3a. Alt+F4 模拟（PostMessage WM_CLOSE） PASS     1.41s  WM_CLOSE→hwnd=2164902；进程与覆盖层仍在，close_blocked 已记 1 条
+3b. 多屏与主屏有效区覆盖                 PASS     0.00s  1 台显示器：\\.\DISPLAY1 1920x1080@96dpi/主；主屏有效区 (0, 0, 1920, 1050) 已覆盖
+4. 点击“延长 3 分钟”                 PASS     0.62s  已延长 3 分钟（实得 2.2s，缩放 x0.0150）
+5. 延长到期 → 再次全屏打断               PASS     7.69s  overlay_count=2 第 2 次打断
+6. 关闭 → 被三个问题拦住                PASS     2.44s  点关闭只打开三问；点“真的关掉”被拒绝，已记 close_blocked
+7. 依次回答三个问题                    PASS     2.80s  页面回传 {'q1': True, 'q2': True, 'q3': False, 'ts': '2026-11-06T21:15:01.848Z', 'tsMs': 1793999701848}；quiz JSONL 已写 4 条
+8. 答完 → 记录并退出                  PASS     2.78s  进程已退出（exit=0，用时 2.8s），退出前 overlay_count=2
+9. 日汇总与答案落盘校验                  PASS     0.00s  观看 不足 1 分钟(21.39s≈20.7s,漂移0.69s) 打断 2 次 / 延长 1 次 3 分钟 / 答案 3 条 / quiz good 第2次打断 / 日汇总 4 条记录
+10. 无残留进程/窗口                   PASS     0.00s  应用 pid=21032 已退出；宿主 pid=17968 无残留进程/窗口
+
+########## 第 3/3 轮 ##########
+
+=== 第 3 轮结果 ===
+步骤                             结果          耗时  说明
+----------------------------------------------------------------------------------------------------
+1. 启动程序（一条命令）                  PASS     0.47s  pid=17316 端口=47823 已就绪，tick_age=16ms
+2. 模拟 Tabbit 窗口出现 → 计时         PASS     0.66s  标题样本='TEDx Talks - YouTube - Tabbit' 窗口=1 个 阶段=counting
+2a. 锁屏/休眠暂停计时（模拟事件）            PASS     3.77s  锁屏时计时 0.6s，冻结 1.6s 后仍为 0.6s；解锁后继续到 2.1s；事件与 Win32 监听均已验证
+3. 到点全屏打断（置顶/抢焦点/全屏）           PASS    21.20s  后端=web topmost/foreground 已校验 rect=[0, 0, 1920, 1080] 已计时 18.4s
+3a. Alt+F4 模拟（PostMessage WM_CLOSE） PASS     1.41s  WM_CLOSE→hwnd=1837132；进程与覆盖层仍在，close_blocked 已记 1 条
+3b. 多屏与主屏有效区覆盖                 PASS     0.00s  1 台显示器：\\.\DISPLAY1 1920x1080@96dpi/主；主屏有效区 (0, 0, 1920, 1050) 已覆盖
+4. 点击“延长 3 分钟”                 PASS     0.62s  已延长 3 分钟（实得 2.7s，缩放 x0.0150）
+5. 延长到期 → 再次全屏打断               PASS     7.72s  overlay_count=2 第 2 次打断
+6. 关闭 → 被三个问题拦住                PASS     2.41s  点关闭只打开三问；点“真的关掉”被拒绝，已记 close_blocked
+7. 依次回答三个问题                    PASS     2.77s  页面回传 {'q1': True, 'q2': True, 'q3': False, 'ts': '2026-11-06T21:15:45.723Z', 'tsMs': 1793999745723}；quiz JSONL 已写 4 条
+8. 答完 → 记录并退出                  PASS     2.83s  进程已退出（exit=0，用时 2.8s），退出前 overlay_count=2
+9. 日汇总与答案落盘校验                  PASS     0.00s  观看 不足 1 分钟(21.516000000000002s≈20.7s,漂移0.82s) 打断 2 次 / 延长 1 次 3 分钟 / 答案 3 条 / quiz good 第2次打断 / 日汇总 4 条记录
+10. 无残留进程/窗口                   PASS     0.00s  应用 pid=17316 已退出；宿主 pid=18944 无残留进程/窗口
+
+########## 场景B 劝阻 ##########
+
+=== 场景 B：劝阻分支 ===
+步骤                             结果          耗时  说明
+----------------------------------------------------------------------------------------------------
+B1. 启动                         PASS     0.66s  pid=13340
+B2. 模拟 Tabbit 可见 → 计时          PASS     0.61s  phase=counting
+B3. 到点全屏打断                     PASS    22.89s  全屏打断已出现
+B4. 答完但结论不够好（劝阻前）              PASS     3.59s  答案=否/是/否，verdict=soft
+B5. 劝阻分支“再给我 5 分钟”             PASS     1.09s  覆盖层已关，phase=extend，剩余 4.0s，事件 kind=persuaded 5 分钟
+B6. 收尾退出                       PASS     0.72s  已退出 exit=0
+
+########## 场景C 强杀 ##########
+
+=== 场景 C：强杀恢复 ===
+步骤                             结果          耗时  说明
+----------------------------------------------------------------------------------------------------
+C1. 启动                         PASS     0.83s  pid=17780
+C2. 打断中断                       PASS    22.67s  已进入打断
+C3. 三问中途强杀主进程                  PASS     1.11s  已 kill pid，写入半截 quiz 行：2026-11-07.jsonl
+C4. 重新启动并读取半截记录                PASS     1.70s  重启 ok，phase=idle；半截记录被安全跳过（读到 1 条完整记录，日汇总 18.078s）
+C5. 收尾退出                       PASS     0.72s  已退出 exit=0
+
+########## 场景D 多屏/DPI ##########
+
+=== 场景 D：多屏 / DPI ===
+步骤                             结果          耗时  说明
+----------------------------------------------------------------------------------------------------
+D1. 枚举显示器与有效 DPI               PASS     0.00s  1 台：\\.\DISPLAY1 1920x1080@96dpi/主；主屏有效区=(0, 0, 1920, 1050)
+D2. 125% 虚拟缩放下尺寸正确             PASS    15.16s  x1.25：dpr=1.25；CSS 屏幕 1536x864（期望 1536x864）；视口 1524x834；物理 1920x1080，比例=1.2598
+D3. 150% 虚拟缩放下尺寸正确             PASS     9.66s  x1.5：dpr=1.5；CSS 屏幕 1280x720（期望 1280x720）；视口 1270x694；物理 1920x1080，比例=1.5118
+
+########## 场景E 间隔热更新 ##########
+
+=== 场景 E：打断间隔热更新 ===
+步骤                             结果          耗时  说明
+----------------------------------------------------------------------------------------------------
+E1. 启动（interval_min=20）        PASS     1.25s  pid=14560，基线间隔 20 分钟（压缩 18s）
+E2. 计时到 40% 基线                 PASS     7.24s  已计时 7.3s（>40% 基线），剩余 10.7s
+E3. 写 config.json → 25 分钟（不重启） PASS     1.55s  检测到 config_reload：interval_min=25，interval_seconds=22.5s
+E4. 剩余时间按新间隔重算                 PASS     0.01s  剩余 13.7s ≈ 25×60×0.0150 − 已计时 8.8s（13.7s）
+E5. 下一轮按 25 分钟到点打断             PASS    34.44s  新间隔到点：13.8s（期望 13.7s），界面已渲染
+E6. 收尾退出                       PASS     2.26s  已退出 exit=0
+
+########## 场景F 异常兜底 ##########
+
+=== 场景 F：异常兜底 ===
+步骤                             结果          耗时  说明
+----------------------------------------------------------------------------------------------------
+F1. 界面缺失/损坏 → 静态界面             PASS    10.83s  缺失：降级到 tk 静态界面，日志原因=html_missing；损坏：降级到 tk 静态界面，日志原因=html_corrupt
+F2. WebView2 Runtime 缺失 → 静态界面 PASS     6.50s  降级到 tk 静态界面，日志原因=webview2_missing
+F3. 配置非法 JSON → 不崩、默认值继续跑      PASS    15.55s  非法 JSON 不崩；按默认 20 分钟启动，打断界面仍是 web 后端 + 全屏
+
+########## 场景G 独占全屏压盖 ##########
+已保存 C:\Users\xx\Documents\Trae-CN\temp_20261106_05\tedx-guard\docs\fullscreen-overlay.png (1920, 1080)
+
+=== 场景 G：独占全屏压盖 ===
+步骤                             结果          耗时  说明
+----------------------------------------------------------------------------------------------------
+G1. 启动程序并进入计时                  PASS     3.05s  程序已启动，phase=counting，开始计时（面板/托盘先行，模拟真实使用）
+G2. 独占全屏窗口在播时，打断层压在它之上（z 序/前台） PASS    27.20s  overlay_z=27 < competitor_z=30，topmost+前台已确认；截图 1245167 字节
+G3. 按钮坐标命中覆盖层且可点               PASS     5.25s  命中检测：(286,502) → 顶层窗口=覆盖层 13174490（不是下层 11141844），按钮生效 → extends=1，phase=extend
+G4. 打断结束后原全屏窗口仍在前台             PASS     0.00s  原全屏窗口仍在：hwnd=11141844 前台=已恢复 rect=[0, 0, 1920, 1080]
+
+########## 场景H 双屏混合DPI ##########
+已保存 C:\Users\xx\Documents\Trae-CN\temp_20261106_05\tedx-guard\docs\mixed-dpi-overlay.png (960, 1080)
+
+=== 场景 H：双屏混合 DPI ===
+步骤                             结果          耗时  说明
+----------------------------------------------------------------------------------------------------
+H1. 注入双屏混合 DPI 布局并启动           PASS     1.42s  假布局已注入：主屏 [0, 0, 960, 540]@96dpi、副屏 [960, 0, 1920, 1080]@144dpi，活跃点固定 (1400,300) → 应落副屏
+H2. 覆盖层只落在活跃副屏、150% DPI 正确     PASS    28.51s  覆盖层 rect=[960, 0, 1920, 1080]（=副屏，与主屏零交集）；物理宽 960 / CSS 宽 640 / effective_scale=1.5；截图 568874 字节
+H3. 副屏覆盖层按钮可点                  PASS     0.80s  副屏界面点击“2 分钟”→ extends=1，界面已收起
+H4. 关闭后主屏窗口不受影响                PASS     0.02s  主屏窗口仍在：hwnd=1640612 rect=[60, 60, 780, 460] 前台=已恢复
+
+########## 场景I 休眠唤醒 ##########
+
+=== 场景 I：休眠唤醒 ===
+步骤                             结果          耗时  说明
+----------------------------------------------------------------------------------------------------
+I1. 启动并计时到 85%                 PASS    16.98s  已计时 15.6s（18s 代表 20 分钟）
+I2. 休眠期间暂停计时、不弹窗               PASS     5.03s  休眠 4.5s（≈5.6 分钟模拟时间）计时冻结在 15.6s，未弹窗
+I3. 唤醒后首次打断界面正常（非降级）           PASS     9.91s  backend=web 全屏 rect=[0, 0, 1920, 1080] topmost+前台；唤醒后计时从 15.6s 继续
+I4. 唤醒后 5 分钟内不会连弹              PASS     5.50s  下一轮 17.5s（≥5 分钟模拟 4.5s）；再等 5.0s 无第二次弹窗，overlay_count 仍为 1
+
+=== 总览 ===
+步骤                             结果          耗时  说明
+----------------------------------------------------------------------------------------------------
+第 1 轮                          PASS     0.00s  13/13 步通过
+第 2 轮                          PASS     0.00s  13/13 步通过
+第 3 轮                          PASS     0.00s  13/13 步通过
+场景B 劝阻                         PASS     0.00s  6/6 步通过
+场景C 强杀                         PASS     0.00s  5/5 步通过
+场景D 多屏/DPI                     PASS     0.00s  3/3 步通过
+场景E 间隔热更新                      PASS     0.00s  6/6 步通过
+场景F 异常兜底                       PASS     0.00s  3/3 步通过
+场景G 独占全屏压盖                     PASS     0.00s  4/4 步通过
+场景H 双屏混合DPI                    PASS     0.00s  4/4 步通过
+场景I 休眠唤醒                       PASS     0.00s  4/4 步通过
+
+验收结论: PASS

@@ -1,0 +1,5 @@
+配置里的背景路径：C:\Users\xx\AppData\Local\Temp\tabbit_guard_background\bg-green.png
+截图：docs/live-background.png（1920×1080，1784 KB）
+四角绿色像素占比：34.5%（阈值 > 15%，证明自定义背景真的铺上去了）
+覆盖层后端：web；Overlay 窗口 rect=[0, 0, 1920, 1080]
+结论：PASS 自定义背景正常显示

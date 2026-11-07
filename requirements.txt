@@ -1,0 +1,9 @@
+# Tabbit Guard 依赖（Python 3.11 / Windows x64）
+# 安装：python -m venv .venv && .venv\Scripts\python.exe -m pip install -r requirements.txt
+
+pywin32==311
+pywebview==6.2.1
+pythonnet==3.2.1
+pillow==11.3.0
+pystray==0.19.5
+pytest==8.4.2

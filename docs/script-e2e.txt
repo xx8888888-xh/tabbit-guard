@@ -1,0 +1,58 @@
+场景 L：时间压缩剧本（20 秒代表 20 分钟）
+=========================================
+
+复现命令（源码）：
+  .\.venv\Scripts\python.exe tools\acceptance.py --only L,M
+复现命令（本轮唯一一次冻结后的分发程序）：
+  .\.venv\Scripts\python.exe tools\acceptance.py --exe dist\TabbitGuard\TabbitGuard.exe --only L,M
+本文件数字取自冻结 exe 那次（2026-11-07 19:3x）；源码那次同样 18/18 + 6/6 PASS。
+
+时间注入（不改生产默认）
+------------------------
+- 计时只走单调时钟（guard/clock.py）；生产默认 interval_min=20、grace_min=5、time_scale=1.0。
+- 守门单测 tests/test_config.py::test_production_defaults_are_20_and_5
+  （interval_sec=1200s、grace_sec=300s、extension_sec(1/5)=60/300s）。
+- 本剧本只在验收目录的 config.json 写 time_scale=20/1200：20 秒代表 20 分钟，1 分钟 = 1 秒。
+
+剧本步骤 × 预期 × 实际（场景 L，冻结 exe）
+-------------------------------------------
+步骤 | 预期 | 实际（证据字段）
+L1 启动 | 控制通道就绪；生产默认仍是 20 分钟/5 分钟 | PASS：pid=13144；config 20/5；注入 20s/1 分钟=1s
+L2 模拟打开 tabbit | 进入 counting，倒计时≈一个间隔 | PASS：phase=counting，19.4s 后到点（窗口=1）
+L3 锁屏夹具 | 锁屏超过一个完整间隔也不打断，计时冻结 | PASS：锁屏 22s，since_break 冻结在 0.6s，overlay_count=0，system_pause 事件在
+L4 断电重启夹具 | 强杀后重启 3s 内不误打断，state.json 在 | PASS：强杀前 3.1s；重启 3s 无 overlay，计时从 3.6s 继续
+L5 到点打断 | 全屏（虚拟桌面 rect）+ 置顶 + 真抢前台焦点 | PASS：rect=[0,0,1920,1080] topmost=1 foreground_hwnd=overlay hwnd，overlay_count=1，今日打断=1，到点 20.3s
+L6 5 分钟应急 | 界面上按 5 分钟；状态里有 ~5s；账本 +1 次/5 分钟 | PASS：extra_left=4.5s（≈5.0s），extends=1、累计 5 分钟，granted_seconds=5.0 落盘
+L7 延长 1 分钟 | 只按 1 分钟生效；到点再打断 | PASS：extra_left=0.5s（≈1.0s）；距上次延长 4.8s≈5.0s（即 5 分钟应急），granted=1.0s，累计 2 次/6 分钟
+L8 延长 2 分钟 | 2 分钟生效 | PASS：extra_left=2.0s（≈2.0s）；gap 0.6s≈1.0s（上一步的 1 分钟），累计 3 次/8 分钟
+L9 延长 3 分钟 | 3 分钟生效 | PASS：extra_left=2.5s（≈3.0s）；gap 1.6s≈2.0s，累计 4 次/11 分钟
+L10 延长 4 分钟 | 4 分钟生效 | PASS：extra_left=3.5s（≈4.0s）；gap 2.5s≈3.0s，累计 5 次/15 分钟
+L11 延长 5 分钟 + 双击 | 只记一次；5 分钟生效 | PASS：extra_left=5.0s；gap 3.7s≈4.0s；overlay_action_dropped 有记录，extends 仍为 6、累计 20 分钟
+L12 到点再打断 | overlay#7；上一步 5 分钟生效 | PASS：覆盖层第 7 次，今日打断=7；gap 4.7s≈5.0s
+L13 关闭被三问卡住 | Alt+F4 与旁路都无法退出；进程/覆盖层仍在 | PASS：count=7 覆盖层仍在；close_blocked=['answers_missing','native_window_close']；无 quit 事件；进程存活
+L14 回答三问 | 答案回传 (True,True,False)，verdict=good | PASS：quiz_answers 一致，quiz 记录 verdict=good
+L15 记录并退出 | 答完后才退出 | PASS：exit=0，用时 2.9s
+L16 磁盘账本 | 打断 7 / 延长 6 次共 20 分钟 / 答案 3 / 退出 1 | PASS：全部吻合；累计观看 41.7s ≈ 40s（20 分钟 + 累计延长 20 分钟）
+L17 无残留 | 进程退出、instance.json 删除、覆盖层宿主结束 | PASS：宿主 4972 已结束
+L18 退出流程夹具 | 进入三问后连发 interrupt 不再拉覆盖层 | PASS：gate=True；连发 2 次，覆盖层计数仍为 1
+
+夹具复验（用户点名的四条）
+--------------------------
+1) 休眠/锁屏不打断：L3（锁屏 22s > 一个完整间隔，计时冻结、零弹窗）。
+2) 断电重启不误打断：L4（强杀 → 重启 3s 无 overlay，state.json 有断点）。
+3) 双击延长不记两次：L11（第二次点击被丢弃，overlay_action_dropped 1 条，extends 只 +1）。
+4) 退出流程中不再拉覆盖层：L18（gate=True 后连发 2 次 interrupt，overlay_count 不变）。
+
+场景 M：系统时钟 +10h35m45s 跳变
+--------------------------------
+本机 2026-11-07 18:41:38 发生过一次真实校时跳变（开机 RTC 慢 10 小时以上），
+用可注入时间源复现（只改墙钟，单调时钟不动；生产默认不变）：
+
+M1 计时 6s | since_break≈6 | PASS：6.1s，今日打断 0
+M2 +38145s 跳变 | 不打断、不改变累计、不倒计时重置、写 clock_jump | PASS：6.1s→7.6s，剩余≈20-7.6，今日打断仍 0，事件已记
+M3 跳变后到点 | 仍按单调时钟在 20s 打断 | PASS：20.4s 才打断（overlay#1）
+M4 -38145s 跳变 | 覆盖层/计数不变，再记一条 | PASS：overlay 仍在，今日打断仍 1，clock_jump 共 2 条
+M5 延长 1 分钟 | 仍按选择生效 | PASS：extra_left=0.5s（≈1.0s），账本 extends=1/1 分钟
+M6 退出 | 无残留 | PASS：exit=0
+
+结论：PASS（场景 L 18/18、场景 M 6/6；源码与冻结 exe 结果一致）。

@@ -1,0 +1,71 @@
+﻿分发目录：C:\Users\xx\Documents\Trae-CN\temp_20261106_05\tedx-guard\dist\TabbitGuard
+
+== 目录内容（顶层） ==
+d-----  assets
+d-----  _internal
+-a----  run_guard.bat
+-a----  TabbitGuard.exe
+-a----  使用说明.txt
+-a----  第三方组件与许可.txt
+
+== 体积 ==
+exe 7.0 MB / 目录合计 55.0 MB / 文件数 1029
+
+== 冻结程序自检（events.jsonl 里的 selfcheck 记录） ==
+{
+    "ts":  "2026-11-07T05:51:42+08:00",
+    "epoch":  1794001902.6180744,
+    "date":  "2026-11-07",
+    "type":  "selfcheck",
+    "ok":  true,
+    "passed":  4,
+    "total":  4,
+    "summary":  "4/4 全部通过",
+    "seconds":  0.031,
+    "items":  [
+                  {
+                      "key":  "webview2",
+                      "ok":  true,
+                      "detail":  "已安装 150.0.4078.83",
+                      "hint":  ""
+                  },
+                  {
+                      "key":  "font",
+                      "ok":  true,
+                      "detail":  "ZCOOL KuaiLe（1479 KB，内置）",
+                      "hint":  ""
+                  },
+                  {
+                      "key":  "config",
+                      "ok":  true,
+                      "detail":  "C:\\Users\\xx\\AppData\\Local\\Temp\\tg-dist-evidence-311833163",
+                      "hint":  ""
+                  },
+                  {
+                      "key":  "html",
+                      "ok":  true,
+                      "detail":  "guard-screen.html 238,545 字节，界面版本 1.0.0+8c32b7b2e08e，与清单一致",
+                      "hint":  ""
+                  }
+              ]
+}
+
+== 冻结程序离屏渲染 ==
+docs\dist-preview.png 863,143 字节
+
+== 开发文件检查 ==
+未发现 tests/tools/.venv/requirements.txt/源码 .py（_internal 内为编译包）
+
+== run_guard.bat 双击路径实测（APPDATA 指向全新临时目录） ==
+{"ok": true, "selfcheck": "4/4 全部通过", "data": "%TEMP%\tg-bat-...\TabbitGuard", "tick_age": 233}
+
+== 开机自启 ==
+未安装：%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup 里没有 Tabbit 快捷方式；
+入口只写在 使用说明.txt（右键 exe -> 创建快捷方式 -> shell:startup 手动法）。
+
+
+== 重建补充（2026-11-07 06:44，加入诊断包与 guard.log 落盘） ==
+exe 7.1 MB / 目录合计 55.0 MB / 文件数 1029（顶层仍是 assets、_internal、run_guard.bat、TabbitGuard.exe、使用说明.txt、第三方组件与许可.txt）
+使用说明.txt 新增「导出诊断包」一条（托盘右键 / 面板按钮 / 默认桌面 / 不联网）。
+冻结程序四项自检仍 4/4；本次导出的 selfcheck.json 见 docs/diagnostics-sample.zip，
+完整验收（含场景 K）见 docs/acceptance-exe.txt（85/85 步 PASS）。

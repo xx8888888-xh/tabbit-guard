@@ -1,0 +1,457 @@
+"""WebView2（pywebview）全屏层宿主：独立进程，加载自包含 HTML。
+
+协议同 qt_host：stdin 读 JSON 行命令，stdout 写 JSON 行事件。
+
+  输入：{"cmd":"show","spec":{...}} / {"cmd":"update","spec":{...}} / {"cmd":"hide"}
+        {"cmd":"click","key":"extend:3"} / {"cmd":"state"} / {"cmd":"info"} / {"cmd":"close"}
+  输出：{"event":"ready","webview2":"..."} / {"event":"shown","hwnd":...}
+        {"event":"action","key":"extend:3"} / {"event":"state","state":{...}} / {"event":"closed"}
+
+界面事件 guard:extend{minutes} / guard:close / guard:timeup 由页面里的
+window.pywebview.api.on_event 桥接回主程序；guard:close 在主程序里挂三问。
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import ctypes
+import ctypes.wintypes as wt
+import io
+import json
+import os
+import queue
+import sys
+import threading
+import time
+from pathlib import Path
+
+import webview
+
+
+def _open_streams():
+    """冻结成无控制台 exe 后 sys.stdin/stdout/stderr 可能是 None：直接接管 CRT 的 0/1/2 号句柄。"""
+    inp, out, err = sys.stdin, sys.stdout, sys.stderr
+    if out is None:
+        try:
+            out = open(1, "w", encoding="utf-8", buffering=1, closefd=False)
+        except Exception:
+            out = open(os.devnull, "w", encoding="utf-8")
+    if err is None:
+        try:
+            err = open(2, "w", encoding="utf-8", buffering=1, closefd=False)
+        except Exception:
+            err = out
+    if inp is None:
+        try:
+            inp = open(0, "r", encoding="utf-8", closefd=False)
+        except Exception:
+            inp = io.StringIO("")
+    return inp, out, err
+
+
+_STDIN, _STDOUT, _STDERR = _open_streams()
+
+_user32 = ctypes.WinDLL("user32", use_last_error=True)
+HWND_TOPMOST = ctypes.c_void_p(-1)
+SWP_SHOWWINDOW = 0x0040
+SWP_NOACTIVATE = 0x0010
+GA_ROOT = 2
+SW_HIDE = 0
+SW_SHOW = 5
+
+INJECT = """
+(function(){
+  if (window.__guardBridge) return 'already';
+  window.__guardBridge = 1;
+  ['ready','show','hide','extend','close','timeup','theme','answers'].forEach(function(t){
+    window.addEventListener('guard:'+t, function(e){
+      try { window.pywebview.api.on_event(t, JSON.stringify(e.detail || {})); } catch (err) {}
+    });
+  });
+  var st = document.createElement('style');
+  st.textContent = '.guard-paused *{animation-play-state:paused !important}';
+  document.head.appendChild(st);
+  document.documentElement.classList.add('guard-paused');
+  return 'ok';
+})();
+"""
+
+CLICK_JS = """
+(function(){
+  var k = %s;
+  if (k.indexOf('extend:') === 0) {
+    var m = k.split(':')[1];
+    var b = document.querySelector('.pill[data-minutes="' + m + '"]');
+    if (b) { b.click(); return 'clicked'; }
+    return 'notfound';
+  }
+  if (k === 'quit' || k === 'close') {
+    var c = document.getElementById('closeBtn');
+    if (c) { c.click(); return 'clicked'; }
+    return 'notfound';
+  }
+  if (k === 'quiz:yes' || k === 'quiz:no') {
+    var y = document.querySelector('.quiz-opt.is-yes');
+    var n = document.querySelector('.quiz-opt.is-no');
+    var t = (k === 'quiz:yes') ? y : n;
+    if (t) { t.click(); return 'clicked'; }
+    return 'notfound';
+  }
+  if (k === 'quiz:next' || k === 'quiz:extend' || k === 'quiz:really') {
+    var map = {'quiz:next': '#quizNext', 'quiz:extend': '#quizExtend', 'quiz:really': '#quizReallyClose'};
+    var el = document.querySelector(map[k]);
+    if (el) { el.click(); return 'clicked'; }
+    return 'notfound';
+  }
+  return 'notfound';
+})();
+"""
+
+STATE_JS = "JSON.stringify(window.GuardScreen ? window.GuardScreen.getState() : {});"
+
+# 用于验收“多屏/DPI”：physical 窗口矩形 vs CSS 视口，二者比值即真实缩放。
+METRICS_JS = """JSON.stringify({
+  dpr: window.devicePixelRatio || 1,
+  innerWidth: window.innerWidth, innerHeight: window.innerHeight,
+  outerWidth: window.outerWidth, outerHeight: window.outerHeight,
+  screenWidth: screen.width, screenHeight: screen.height,
+  availWidth: screen.availWidth, availHeight: screen.availHeight
+});"""
+
+
+def emit(**payload) -> None:
+    _STDOUT.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    _STDOUT.flush()
+
+
+def log(msg: str) -> None:
+    """诊断日志走 stderr，由父进程转发（stdio 不能写坏 JSON 行协议）。"""
+    _STDERR.write(f"[host {time.monotonic():.2f}] {msg}\n")
+    _STDERR.flush()
+
+
+def find_hwnd(title: str) -> int:
+    import win32gui
+
+    hwnd = win32gui.FindWindow(None, title)
+    if hwnd:
+        return int(win32gui.GetAncestor(hwnd, GA_ROOT))
+    return 0
+
+
+def rect_of(hwnd: int) -> list[int]:
+    r = wt.RECT()
+    _user32.GetWindowRect(hwnd, ctypes.byref(r))
+    return [int(r.left), int(r.top), int(r.right), int(r.bottom)]
+
+
+def is_topmost(hwnd: int) -> bool:
+    import win32con
+    import win32gui
+
+    try:
+        return bool(win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE) & win32con.WS_EX_TOPMOST)
+    except Exception:
+        return False
+
+
+class Bridge:
+    def __init__(self) -> None:
+        self.ready = threading.Event()
+
+    def on_event(self, kind: str, payload: str) -> str:
+        try:
+            data = json.loads(payload) if payload else {}
+        except Exception:
+            data = {}
+        if kind == "extend":
+            minutes = int(float(data.get("minutes", 0) or 0))
+            emit(event="action", key=f"extend:{minutes}")
+        elif kind == "answers":
+            # 三问的完整答案（含时间戳），主程序落盘后仍要等“真的关掉”的 close
+            emit(event="answers", answers=data)
+        elif kind == "close":
+            emit(event="action", key="quit")
+        elif kind == "timeup":
+            emit(event="timeup")
+        else:
+            emit(event="page", kind=kind, detail=data)
+        return "ok"
+
+
+class Host:
+    def __init__(self, html: Path, bounds: tuple[int, int, int, int]) -> None:
+        self.html = html
+        self.bounds = bounds
+        self.window = None
+        self.hwnd = 0
+        self.bridge = Bridge()
+        self._ready = threading.Event()
+        self._cmds: "queue.Queue" = queue.Queue()
+        self._closing = False
+        self._allow_close = False
+        self._visible = False
+        self.title = "TabbitGuardOverlay"
+
+    # ------------------------------------------------------------------ 生命周期
+    def start(self) -> None:
+        vx, vy, vw, vh = self.bounds
+        url = self.html.as_uri()
+        log(f"start: html={self.html} bounds={self.bounds}")
+        self.window = webview.create_window(
+            self.title, url, x=vx, y=vy, width=vw, height=vh,
+            frameless=True, easy_drag=False, on_top=True, resizable=False,
+            focus=True, background_color="#000000", text_select=False,
+            hidden=True, js_api=self.bridge,
+        )
+        # 拦截 Alt+F4 / window.close 等“关窗=逃跑”的旁路：只能由主程序用 close 命令销毁
+        try:
+            self.window.events.closing += self._on_native_close
+        except Exception:
+            pass
+        threading.Thread(target=self._stdin_loop, daemon=True).start()
+        threading.Thread(target=self._cmd_worker, daemon=True).start()
+        webview.start(self._after_start, gui="edgechromium", debug=False,
+                      private_mode=True, http_server=False)
+
+    def _after_start(self) -> None:
+        log("after_start: gui loop up")
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            try:
+                if self.window.evaluate_js("typeof window.GuardScreen") == "object":
+                    break
+            except Exception:
+                pass
+            time.sleep(0.1)
+        self.window.evaluate_js(INJECT)
+        self.hwnd = find_hwnd(self.title)
+        self._pin()
+        self._ready.set()
+        log(f"ready: hwnd={self.hwnd} webview2={_runtime_version()}")
+        emit(event="ready", webview2=_runtime_version(), hwnd=self.hwnd)
+        threading.Thread(target=self._enforce_loop, daemon=True).start()
+
+    def _on_native_close(self) -> bool:
+        """返回 False 取消关闭。Alt+F4 只会在日志里留证，不会绕过三问。"""
+        if self._allow_close:
+            return True
+        log("blocked native close (Alt+F4 / window.close)")
+        emit(event="native_close_blocked")
+        return False
+
+    def _pin(self) -> None:
+        if not self.hwnd:
+            self.hwnd = find_hwnd(self.title)
+        if not self.hwnd:
+            return
+        vx, vy, vw, vh = self.bounds
+        _user32.SetWindowPos(wt.HWND(self.hwnd), HWND_TOPMOST, vx, vy, vw, vh,
+                             SWP_SHOWWINDOW | SWP_NOACTIVATE)
+
+    def _enforce_loop(self) -> None:
+        last_fg: bool | None = None
+        while not self._closing:
+            if self._visible:
+                try:
+                    self._pin()
+                    if _user32.GetForegroundWindow() != self.hwnd:
+                        from guard import winutil
+
+                        winutil.force_foreground(self.hwnd)
+                    # 唤醒后 Windows 可能短暂拒绝前台切换，这里每秒重试；
+                    # 状态变化就回一条 info，主程序据此更新 overlay_window（验收也读它）
+                    fg = _user32.GetForegroundWindow() == self.hwnd
+                    if last_fg is None or fg != last_fg:
+                        last_fg = fg
+                        emit(event="info", hwnd=self.hwnd, rect=rect_of(self.hwnd),
+                             topmost=is_topmost(self.hwnd), foreground=fg,
+                             bounds=list(self.bounds))
+                except Exception:
+                    pass
+            time.sleep(1.0)
+
+    # ------------------------------------------------------------------ 命令
+    def _stdin_loop(self) -> None:
+        """只负责读命令入队：真正的 show/hide 交给工作线程，避免阻塞后续命令。"""
+        for line in _STDIN:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                cmd = json.loads(line)
+            except Exception:
+                emit(event="error", message=f"非法命令：{line[:80]}")
+                continue
+            self._cmds.put((cmd.get("cmd"), cmd))
+        self._cmds.put((None, None))
+
+    def _cmd_worker(self) -> None:
+        while True:
+            name, cmd = self._cmds.get()
+            if name is None:
+                break
+            if name in ("show", "update", "hide") and not self._ready.wait(timeout=20):
+                emit(event="error", message="页面尚未就绪")
+                continue
+            try:
+                self._dispatch(name, cmd)
+            except Exception as exc:
+                emit(event="error", message=f"{type(exc).__name__}: {exc}")
+        self._shutdown()
+
+    def _dispatch(self, name: str, cmd: dict) -> None:
+        log(f"cmd={name} hwnd={self.hwnd} visible={self._visible}")
+        if name == "show":
+            spec = cmd.get("spec") or {}
+            # 只下发纯 ASCII 的 JSON（中文用 \\uXXXX 转义）：冻结后 pythonnet 把非 ASCII
+            # 字符串转 .NET String 时会在 UTF-16 编码上踩到代理项，整段脚本直接失败。
+            self.window.evaluate_js(
+                "document.documentElement.classList.remove('guard-paused');"
+                "GuardScreen.update(%s); GuardScreen.show();" % json.dumps(spec))
+            # 脚本若被宿主吞掉（pywebview 只记日志不抛），这里能立刻发现：宁可回退静态界面，
+            # 也不要给用户一块看不出问题的黑屏。
+            expected = str(spec.get("title") or "")
+            actual = self.window.evaluate_js("window.GuardScreen.getState().title")
+            if expected and actual != expected:
+                raise RuntimeError(f"页面未应用首屏状态（title={actual!r}）")
+            log("show: js done")
+            self._visible = True
+            # 必须走 pywebview 的 show()：直接 ShowWindow 会让 WebView2 认为窗口仍不可见，
+            # 合成器不刷新，屏幕上就是一片黑。
+            self.window.show()
+            log("show: window.show done")
+            time.sleep(0.15)
+            self._pin()
+            try:
+                from guard import winutil
+
+                winutil.force_foreground(self.hwnd)
+            except Exception:
+                pass
+            log("show: foreground done")
+            emit(event="shown", hwnd=self.hwnd, rect=rect_of(self.hwnd),
+                 topmost=is_topmost(self.hwnd),
+                 foreground=_user32.GetForegroundWindow() == self.hwnd, bounds=list(self.bounds))
+        elif name == "update":
+            spec = cmd.get("spec") or {}
+            self.window.evaluate_js("GuardScreen.update(%s);" % json.dumps(spec))
+            if spec.get("visible", True):
+                emit(event="shown", hwnd=self.hwnd, rect=rect_of(self.hwnd),
+                     topmost=is_topmost(self.hwnd),
+                     foreground=_user32.GetForegroundWindow() == self.hwnd, bounds=list(self.bounds))
+        elif name == "hide":
+            self._visible = False
+            log("hide: js start")
+            self.window.evaluate_js(
+                "GuardScreen.hide(); document.documentElement.classList.add('guard-paused');")
+            log("hide: js done")
+            self.window.hide()
+            log("hide: window.hide done")
+            emit(event="hidden", hwnd=self.hwnd)
+        elif name == "click":
+            key = str(cmd.get("key", ""))
+            result = self.window.evaluate_js(CLICK_JS % json.dumps(key))
+            if result != "clicked":
+                emit(event="error", message=f"按钮不存在/不可用：{key}")
+        elif name == "state":
+            raw = self.window.evaluate_js(STATE_JS)
+            emit(event="state", state=json.loads(raw) if raw else {})
+        elif name == "metrics":
+            emit(event="metrics", metrics=self._metrics())
+        elif name == "rect":
+            # 验收用：返回页面元素在 CSS 坐标系里的矩形（配合鼠标真点击做“按钮可点”断言）
+            sel = str(cmd.get("selector", ""))
+            raw = self.window.evaluate_js(
+                "(function(){var e=document.querySelector(%s);"
+                "if(!e) return '';var r=e.getBoundingClientRect();"
+                "return JSON.stringify({x:r.x,y:r.y,w:r.width,h:r.height});})()"
+                % json.dumps(sel))
+            try:
+                emit(event="rect", selector=sel, rect=json.loads(raw) if raw else None)
+            except Exception:
+                emit(event="rect", selector=sel, rect=None)
+        elif name == "info":
+            emit(event="info", hwnd=self.hwnd, rect=rect_of(self.hwnd) if self.hwnd else [0, 0, 0, 0],
+                 topmost=is_topmost(self.hwnd) if self.hwnd else False,
+                 foreground=bool(self.hwnd) and _user32.GetForegroundWindow() == self.hwnd,
+                 bounds=list(self.bounds))
+        elif name == "close":
+            self._shutdown()
+        else:
+            emit(event="error", message=f"未知命令：{name}")
+
+    def _shutdown(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        self._allow_close = True
+        emit(event="closed")
+        try:
+            self.window.destroy()
+        except Exception:
+            pass
+
+    def _metrics(self) -> dict:
+        """把真实窗口物理矩形和页面 CSS 视口一起报出来，验收据此断言 DPI 缩放。"""
+        raw = {}
+        try:
+            text = self.window.evaluate_js(METRICS_JS)
+            raw = json.loads(text) if text else {}
+        except Exception:
+            raw = {}
+        rect = rect_of(self.hwnd) if self.hwnd else [0, 0, 0, 0]
+        vx, vy, vw, vh = self.bounds
+        rect_w = rect[2] - rect[0]
+        rect_h = rect[3] - rect[1]
+        inner_w = float(raw.get("innerWidth") or 0)
+        return {
+            "dpr": float(raw.get("dpr") or 1.0),
+            "innerWidth": raw.get("innerWidth"),
+            "innerHeight": raw.get("innerHeight"),
+            "screen": {"width": raw.get("screenWidth"), "height": raw.get("screenHeight"),
+                       "availWidth": raw.get("availWidth"), "availHeight": raw.get("availHeight")},
+            "rect": rect,
+            "bounds": [vx, vy, vw, vh],
+            "covers_bounds": (rect_w == vw and rect_h == vh),
+            # 物理像素 / CSS 像素，应约等于 force-device-scale-factor
+            "effective_scale": round(rect_w / inner_w, 4) if inner_w else None,
+        }
+
+
+def _runtime_version() -> str:
+    try:
+        import winreg
+
+        for root, path in (
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
+        ):
+            try:
+                with winreg.OpenKey(root, path) as k:
+                    return str(winreg.QueryValueEx(k, "pv")[0])
+            except OSError:
+                continue
+    except Exception:
+        pass
+    return "unknown"
+
+
+def main(argv=None) -> int:
+    from guard.paths import ASSETS_DIR
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--html", default=str(ASSETS_DIR / "guard-screen.html"))
+    ap.add_argument("--bounds", default="0,0,1920,1080")
+    args = ap.parse_args(argv)
+    vx, vy, vw, vh = (int(x) for x in args.bounds.split(","))
+    try:
+        _user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        pass
+    Host(Path(args.html), (vx, vy, vw, vh)).start()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
