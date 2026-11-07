@@ -92,6 +92,21 @@ def test_extend_clock_only_runs_while_watching():
     assert m.extra_left == pytest.approx(180, abs=0.5)
 
 
+def test_skip_until_does_not_charge_the_stall_before_extend():
+    """关界面卡了 2 秒：这 2 秒不该从刚授予的 5 分钟里扣掉。"""
+    m = make()
+    m.tick(0, True)
+    run_seconds(m, 1200)
+    assert m.phase == Phase.INTERRUPT
+    # 界面挡着，主线程卡了 2 秒后才把点击送达并关掉界面
+    m.skip_until(1202.0)
+    m.resolve_extend(5)
+    m.tick(1202.0, True)
+    assert m.extra_left == pytest.approx(300, abs=0.5)
+    run_seconds(m, 60)
+    assert m.extra_left == pytest.approx(240, abs=0.6)
+
+
 def test_study_resets_cycle():
     m = make()
     m.tick(0, True)

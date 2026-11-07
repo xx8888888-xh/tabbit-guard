@@ -1,8 +1,9 @@
 """Tabbit Guard 入口。
 
 常用：
-  run.py                 # 启动（托盘 + 控制面板）
-  run.py --hidden        # 只驻留托盘（开机自启用这个）
+  run.py                 # 等同 --launch-browser：先出密码窗，验证通过才拉起浏览器
+  run.py --launch-browser  # 桌面快捷方式/开始菜单统一指向这个
+  run.py --hidden        # 只驻留托盘（开机自启用这个；不弹密码）
   run.py --probe         # 实时判定探针（是否检测到 Tabbit / 已累计 / 距下次打断）
   run.py --preview out.png   # 离屏渲染打断界面效果图
   run.py --export-diagnostics [DIR]  # 生成排障 zip（默认桌面；不联网、不上传）
@@ -73,6 +74,56 @@ def _selfcheck_cli() -> int:
               items=[{k: it[k] for k in ("key", "ok", "detail", "hint")} for it in report["items"]])
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["ok"] else 2
+
+
+def _set_password_cli() -> int:
+    """`--set-password`：安全录入密码。
+
+    只从 stdin 读：终端下用 getpass（不回显、不落历史）；管道输入只读一行。
+    不接受命令行参数、不读环境变量、不写任何临时文件；输出里只有路径/字节数/ACL 结果。
+    """
+    import getpass
+
+    from guard.gate_store import save_password
+    from guard.paths import gate_path
+
+    path = gate_path()
+    try:
+        if sys.stdin is not None and sys.stdin.isatty():
+            pw = getpass.getpass("输入新密码（不回显）：")
+            again = getpass.getpass("再输一遍：")
+            if pw != again:
+                print("两次不一致，未写入。")
+                return 1
+        else:
+            pw = sys.stdin.readline().rstrip("\r\n") if sys.stdin is not None else ""
+    except (EOFError, KeyboardInterrupt):
+        print("已取消，未写入。")
+        return 1
+    if not (pw or "").strip():
+        print("空密码，未写入。")
+        return 1
+    try:
+        info = save_password(pw, path)
+    except Exception as exc:
+        print(f"写入失败：{type(exc).__name__}")
+        return 2
+    del pw
+    ok, _ = verify_password_from_disk(path)
+    print(f"已写入 {info['path']}（{info['bytes']} 字节）")
+    print(f"ACL 仅当前用户：{'生效' if info['ok'] else '未生效'}（{info['detail']}）")
+    if not info["ok"]:
+        print("提示：请检查该目录是否为 NTFS；DPAPI 仍是主保护。")
+    print(f"回读校验：{'通过' if ok else '失败'}")
+    return 0 if ok else 2
+
+
+def verify_password_from_disk(path) -> tuple[bool, str]:
+    """录入后的自检：确认 gate.dat 可被 DPAPI 解开且结构正确（不涉及输入内容）。"""
+    from guard.gate_store import load_record
+
+    record, reason = load_record(path)
+    return (record is not None and reason == "ok"), reason
 
 
 def _export_diagnostics_cli(out_dir: str | None, days: int) -> int:
@@ -177,46 +228,125 @@ def _powershell(script: str) -> subprocess.CompletedProcess:
             pass
 
 
-def _autostart(enable: bool) -> int:
-    from guard.ui import icons
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_VALUE = "TabbitGuard"
 
-    startup = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
-    startup.mkdir(parents=True, exist_ok=True)
-    lnk = startup / "Tabbit Guard.lnk"
-    if not enable:
-        if lnk.exists():
-            lnk.unlink()
-            print(f"已移除开机自启：{lnk}")
-        else:
-            print("没有找到自启快捷方式（本来就是关的）")
-        return 0
 
-    ico = icons.app_icon_path()
-    if not ico.exists():
-        ico = ROOT / "assets" / "guard.ico"
-        ico.parent.mkdir(parents=True, exist_ok=True)
-        from guard.ui.tray import _icon_image
-        _icon_image(256).save(ico, sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+def _autostart_command() -> str:
+    """登录时要执行的命令：冻结版直接用 exe 本体，源码版用 pythonw + run.py。
+
+    统一带 `--hidden`：登录只起守门员常驻托盘，不弹密码窗、不抢浏览器。
+    """
+    if getattr(sys, "frozen", False):
+        return f'"{Path(sys.executable)}" --hidden'
     pythonw = ROOT / ".venv" / "Scripts" / "pythonw.exe"
     if not pythonw.exists():
         pythonw = Path(sys.executable).with_name("pythonw.exe")
+    return f'"{pythonw}" "{ROOT / "run.py"}" --hidden'
+
+
+def _autostart(enable: bool) -> int:
+    """用户级开机自启：写 HKCU\\...\\Run（不碰 HKLM、不需要管理员/UAC）。
+
+    选它而不是“启动文件夹快捷方式”的理由：注册表值是纯文本命令，路径变了改一行即可，
+    不依赖 .lnk 解析；作用域天然是当前用户，登录即触发。
+    """
+    import winreg
+
+    # 老版本用的是启动文件夹快捷方式；统一清掉，避免登录时起两份
+    legacy = (Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu"
+              / "Programs" / "Startup" / "Tabbit Guard.lnk")
+    if legacy.exists():
+        try:
+            legacy.unlink()
+        except OSError:
+            pass
+
+    try:
+        key = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
+                                 winreg.KEY_SET_VALUE | winreg.KEY_QUERY_VALUE)
+    except OSError as exc:
+        print(f"打不开注册表自启项（{type(exc).__name__}），未安装。")
+        return 1
+    try:
+        if enable:
+            cmd = _autostart_command()
+            winreg.SetValueEx(key, RUN_VALUE, 0, winreg.REG_SZ, cmd)
+            got = str(winreg.QueryValueEx(key, RUN_VALUE)[0])
+            if got != cmd:
+                print("写入后回读不一致，未安装。")
+                return 1
+            print(f"已安装开机自启（当前用户）：HKCU\\{RUN_KEY}\\{RUN_VALUE}")
+            print(f"登录执行：{cmd}")
+            return 0
+        try:
+            winreg.DeleteValue(key, RUN_VALUE)
+            print(f"已移除开机自启：HKCU\\{RUN_KEY}\\{RUN_VALUE}")
+        except FileNotFoundError:
+            print("没有找到自启项（本来就是关的）")
+        return 0
+    finally:
+        winreg.CloseKey(key)
+
+
+def _wrapper_paths() -> tuple[str, str, str]:
+    """返回 (包装层 exe, 工作目录, 图标)；冻结版用 exe 本体，源码版用根目录的 TabbitGuard.exe。"""
+    icon = str(ROOT / "assets" / "icons" / "app-icon.ico")
+    if getattr(sys, "frozen", False):
+        exe = Path(sys.executable)
+        return str(exe), str(exe.parent), icon
+    exe = ROOT / "TabbitGuard.exe"
+    return str(exe), str(ROOT), icon
+
+
+def _install_shortcut() -> int:
+    """把桌面“Tabbit Browser”快捷方式改成指向包装层（先过密码，再拉起浏览器）。"""
+    exe, workdir, icon = _wrapper_paths()
+    if not Path(exe).exists():
+        print(f"找不到包装层 {exe}，先运行 tools/build_exe.py 或 tools/build_dist.py。")
+        return 1
     script = f"""
+$desktop = [Environment]::GetFolderPath('Desktop')
 $ws = New-Object -ComObject WScript.Shell
-$sc = $ws.CreateShortcut("{lnk}")
-$sc.TargetPath = "{pythonw}"
-$sc.Arguments = '"{ROOT / 'run.py'}" --hidden'
-$sc.WorkingDirectory = "{ROOT}"
-$sc.IconLocation = "{ico}"
-$sc.WindowStyle = 1
-$sc.Description = "Tabbit Guard 观看守门员"
-$sc.Save()
+$exe = '{exe}'
+$work = '{workdir}'
+$icon = '{icon}'
+$hits = @()
+Get-ChildItem -LiteralPath $desktop -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object {{
+    $sc = $ws.CreateShortcut($_.FullName)
+    $t = $sc.TargetPath
+    if ($t -and (Split-Path -Leaf $t) -ieq 'Tabbit Browser.exe') {{
+        $hits += ('BEFORE ' + $_.Name + ' -> ' + $t)
+        $sc.TargetPath = $exe
+        $sc.Arguments = '--launch-browser'
+        $sc.WorkingDirectory = $work
+        $sc.IconLocation = $icon
+        $sc.Description = '打开 Tabbit 浏览器（先输入密码）'
+        $sc.Save()
+        $hits += ('AFTER  ' + $_.Name + ' -> ' + $exe + ' --launch-browser')
+    }}
+}}
+if ($hits.Count -eq 0) {{
+    $lnk = Join-Path $desktop 'Tabbit Browser.lnk'
+    $sc = $ws.CreateShortcut($lnk)
+    $sc.TargetPath = $exe
+    $sc.Arguments = '--launch-browser'
+    $sc.WorkingDirectory = $work
+    $sc.IconLocation = $icon
+    $sc.Description = '打开 Tabbit 浏览器（先输入密码）'
+    $sc.Save()
+    $hits += ('CREATED Tabbit Browser.lnk -> ' + $exe + ' --launch-browser')
+}}
+$hits | ForEach-Object {{ Write-Output $_ }}
 """
     r = _powershell(script)
-    if r.returncode == 0 and lnk.exists():
-        print(f"已安装开机自启：{lnk}")
-        return 0
-    print("安装失败：", r.stderr.strip() or r.stdout.strip())
-    return 1
+    out = (r.stdout or "").strip()
+    if r.returncode != 0 or not out:
+        print("快捷方式改写失败：", (r.stderr or r.stdout or "").strip()[:400])
+        return 1
+    print(out)
+    print(f"包装层：{exe} --launch-browser（双击 → 密码 → 通过后拉起浏览器）")
+    return 0
 
 
 def _run_gui(args) -> int:
@@ -303,6 +433,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="run.py", description="Tabbit Guard 观看守门员")
     parser.add_argument("--data-dir", help="自定义数据目录（默认 %%APPDATA%%\\TabbitGuard）")
     parser.add_argument("--hidden", action="store_true", help="只驻留托盘，不打开面板")
+    parser.add_argument("--launch-browser", action="store_true",
+                        help="先出密码窗，验证通过才拉起浏览器（无参数时默认走这条）")
+    parser.add_argument("--degrade", action="store_true",
+                        help="仅密码校验、直接拉起浏览器，不启动守门员（等同按住 Shift 启动）")
+    parser.add_argument("--set-password", action="store_true",
+                        help="安全录入密码：只从 stdin 读（终端下不回显），不读 argv/环境变量")
     parser.add_argument("--panel", action="store_true", help="打开已运行实例的控制面板")
     parser.add_argument("--probe", action="store_true", help="实时判定探针")
     parser.add_argument("--preview", metavar="PNG", help="离屏渲染打断界面到 PNG")
@@ -311,6 +447,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--demo-seconds", type=float, default=8.0)
     parser.add_argument("--install-autostart", action="store_true")
     parser.add_argument("--uninstall-autostart", action="store_true")
+    parser.add_argument("--install-shortcut", action="store_true",
+                        help="把桌面 Tabbit 快捷方式改成指向包装层（先过密码）")
     parser.add_argument("--reset-data", action="store_true", help="清空本地记录（谨慎）")
     parser.add_argument("--reset-today", action="store_true", help="只清空今天的记录")
     parser.add_argument("--test-mode", action="store_true", help="允许通过本机控制通道伪造检测结果（仅验收用）")
@@ -323,6 +461,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--html", default="", help=argparse.SUPPRESS)
     parser.add_argument("--bounds", default="0,0,0,0", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    no_args = not (argv if argv is not None else sys.argv[1:])
 
     if args.web_host:
         from guard.ui.web_host import main as web_host_main
@@ -345,6 +484,16 @@ def main(argv: list[str] | None = None) -> int:
     _bootstrap_logging(data_dir())
     _ensure_stdio()
 
+    if args.set_password:
+        return _set_password_cli()
+
+    if args.launch_browser or no_args:
+        from guard.auth_state import shift_held
+        from guard.gate_flow import run_entry
+
+        degrade = bool(args.degrade or shift_held())
+        return run_entry(data_dir(), test_mode=args.test_mode, degrade=degrade)
+
     if args.selfcheck:
         return _selfcheck_cli()
     if args.preview:
@@ -357,6 +506,8 @@ def main(argv: list[str] | None = None) -> int:
         return _autostart(True)
     if args.uninstall_autostart:
         return _autostart(False)
+    if args.install_shortcut:
+        return _install_shortcut()
     if args.reset_data or args.reset_today:
         from guard.store import Store
 

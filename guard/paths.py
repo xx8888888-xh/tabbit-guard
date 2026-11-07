@@ -46,6 +46,22 @@ def data_dir() -> Path:
     return p
 
 
+def gate_path() -> Path:
+    """密码摘要文件：%LOCALAPPDATA%\\TabbitGuard\\gate.dat（测试用 TABBIT_GUARD_GATE 覆盖）。
+
+    刻意不放 %APPDATA%\\TabbitGuard（数据目录会被诊断包读取），也不放 exe 同级。
+    """
+    override = os.environ.get("TABBIT_GUARD_GATE")
+    if override:
+        p = Path(override)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        return p
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home())
+    p = Path(base) / APP_NAME / "gate.dat"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
 def font_path() -> Path:
     """可爱风字体（站酷快乐体，SIL OFL 1.1）。缺失时退回系统幼圆/微软雅黑。"""
     bundled = ASSETS_DIR / "fonts" / "ZCOOLKuaiLe-Regular.ttf"

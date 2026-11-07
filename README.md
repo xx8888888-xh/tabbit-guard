@@ -37,7 +37,7 @@ python -m venv .venv
 
 没有 WebView2 时会打印 `未检测到（将自动使用 tkinter 兜底）`，功能不受影响。
 
-也可以直接双击 **`TabbitGuard.exe`**（58 KB 的原生启动器，内嵌 `assets/icons/app-icon.ico`，默认带 `--hidden` 只驻留托盘）。它只是把正确的 venv Python 拉起来，逻辑与 `run.py --hidden` 完全一致；exe 上看到的就是应用图标。
+也可以直接双击 **`TabbitGuard.exe`**（58 KB 的原生启动器，内嵌 `assets/icons/app-icon.ico`，默认走 `--launch-browser`，即先出密码窗、验证通过再拉起浏览器）。它只是把正确的 venv Python 拉起来，逻辑与 `run.py --launch-browser` 完全一致；exe 上看到的就是应用图标。自启/只驻留托盘请显式加 `--hidden`。
 
 图标策略：
 
@@ -50,8 +50,8 @@ python -m venv .venv
 
 | 文件 | 作用 |
 |---|---|
-| `TabbitGuard.exe` | 主程序（PyInstaller onedir，无控制台；双击直接开控制面板） |
-| `run_guard.bat` | 双击入口（等同双击 exe，首个界面就是控制面板） |
+| `TabbitGuard.exe` | 主程序（PyInstaller onedir，无控制台；双击 = `--launch-browser`，先出密码窗） |
+| `run_guard.bat` | 双击入口（等同双击 exe，先验密码再拉起浏览器） |
 | `assets\guard-screen.html` + `guard-screen.manifest.json` | 新界面（自检会核对体积/版本/哈希清单） |
 | `assets\icons\app-icon.ico`、`assets\fonts\…` | 图标与字体 |
 | `使用说明.txt` | 3 分钟上手（含“想开机自启就把快捷方式放 shell:startup”） |
@@ -192,23 +192,50 @@ idle --可见窗口--> counting --到 20 min--> interrupt --延长 1~5 min--> ex
 | `time_scale` | `1.0` | 时间缩放，验收用（0.015 把 20 分钟压成 18 秒） |
 | `overlay_monitor` | `"all"` | 覆盖层铺在哪块屏：`all`=虚拟桌面（多屏一起铺，默认）/ `primary`=只铺主屏 / `active`=只铺鼠标所在那块屏（多屏混合 DPI 推荐） |
 
-### 3.3 开机自启
+### 3.3 开机自启（用户级，不需要管理员）
 
-分发版**默认不装开机自启**，把选择权留给用户；`使用说明.txt` 里写的是手动方法：
-右键 `TabbitGuard.exe` → 创建快捷方式 → `Win+R` 输入 `shell:startup` → 把快捷方式拖进去。
-
-源码环境仍可用下面的命令（可选，不是分发必需）：
+自启用 **当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`**，值名 `TabbitGuard`，
+登录即执行 `"<TabbitGuard.exe>" --hidden`（只驻留托盘，不弹密码窗、不抢浏览器）。
+选注册表而不是“启动文件夹快捷方式”的理由：纯文本命令、路径变了改一行即可、不依赖 .lnk 解析，
+作用域天然是当前用户——**不碰 HKLM、不触发 UAC**。
 
 ```powershell
-.\.venv\Scripts\python.exe run.py --install-autostart     # 写入 Startup 快捷方式（--hidden 托盘启动）
-.\.venv\Scripts\python.exe run.py --uninstall-autostart   # 移除
+.\dist\TabbitGuard\TabbitGuard.exe --install-autostart     # 安装（用户级）
+.\dist\TabbitGuard\TabbitGuard.exe --uninstall-autostart   # 移除
 ```
 
-### 3.4 其它命令
+源码环境用 `.\.venv\Scripts\python.exe run.py --install-autostart`（写入的是 pythonw + run.py --hidden）。
+安装时会顺手清掉旧版本留下的 `启动\Tabbit Guard.lnk`，避免登录时起两份。
+
+### 3.4 桌面快捷方式指向包装层
+
+```powershell
+.\dist\TabbitGuard\TabbitGuard.exe --install-shortcut
+```
+
+它会把桌面所有指向 `Tabbit Browser.exe` 的 `.lnk` 改成指向包装层 + `--launch-browser`
+（没有就新建 `Tabbit Browser.lnk`）；双击后先出密码窗，通过后才拉起浏览器。
+
+### 3.5 设置密码（只读 stdin，不接受 argv/env）
+
+**由用户本人执行一次**，命令里不要带密码：
+
+```powershell
+.\dist\TabbitGuard\TabbitGuard.exe --set-password
+# 或源码： .\.venv\Scripts\python.exe run.py --set-password
+```
+
+终端下无回显、要输两遍确认；管道输入只读一行。写入 `%LOCALAPPDATA%\TabbitGuard\gate.dat`
+（PBKDF2-HMAC-SHA256 210000 次 + 当前用户 DPAPI + ACL 仅当前用户），输出只有
+“已写入/ACL 生效/回读校验通过”，**不打印、不落盘任何明文**。
+
+### 3.6 其它命令
 
 ```powershell
 run.py --panel                 # 已运行则叫出控制面板
 run.py --hidden                # 只驻留托盘（开机自启用这个）
+run.py --launch-browser        # 先出密码窗，验证通过才拉起浏览器（无参数时默认）
+run.py --degrade               # 等同按住 Shift：仅密码校验，直接拉起浏览器、不启动守门员
 run.py --preview out.png       # 离屏渲染打断界面
 run.py --preview-quit out.png  # 离屏渲染三问界面
 run.py --selfcheck             # 只跑首次运行自检并输出 JSON（0=通过 / 2=有缺项）
@@ -298,13 +325,41 @@ run.py --reset-data            # 清空全部本地记录（谨慎）
 
 降级只影响“长什么样”，计时、打断、延长、三问、日汇总全部照常。
 
+### 3.9 密码门禁（打开浏览器前先验密码）
+
+- **入口**：桌面快捷方式/开始菜单/任务栏统一指向 `TabbitGuard.exe --launch-browser`；
+  无参数双击 exe 等同它。`--hidden` 只用于开机自启/托盘驻留，不弹密码。
+- **顺序**：先出密码窗 → 进程内 PBKDF2 校验 → 才 `CreateProcess` 拉起浏览器。密码窗跑在入口进程里，
+  守门员的计时与打断完全不受影响。
+- **存储**：`%LOCALAPPDATA%\TabbitGuard\gate.dat`，只有 `PBKDF2-HMAC-SHA256(密码, 16 字节随机 salt, 210000 次)`
+  的摘要 + salt + 版本，整段 JSON 再用 **DPAPI（当前用户）** 包成二进制；首次写入后用
+  `icacls /inheritance:r /grant:r "%USERNAME%":F` 收紧并**复核 ACL 生效**。源码、日志、事件、诊断包、
+  截图、提交里都没有明文。
+- **输错/冷却/取消**：输错只说“再试一次”、不显示剩余次数、清空输入；连错 5 次冷却 30 秒
+  （**只用单调时钟**，与墙钟/RTC 无关）；Esc/关闭/取消/空闲 60 秒 = 直接放弃，0 个浏览器进程。
+- **一次校验本次有效**：浏览器已开时再点入口只置前，不重复问。
+- **守门员不可用**：默认不拉起浏览器，并弹一个明确可操作的提示；
+  **按住 Shift 再点入口** = 降级路：仍然要输对密码，直接拉起浏览器，但不启动守门员。
+- **进程层只是补漏**：守门员运行时若有人绕过入口直开浏览器，只记 `gate_bypass_seen`，
+  **永不杀进程**（宁可漏杀，避免误杀慢启动/子进程/更新器）。
+- **忘记密码**：退出程序 → 删除 `%LOCALAPPDATA%\TabbitGuard\gate.dat` → 下次点入口重新设置；
+  换用户/换机器时 DPAPI 解不开，等同“未设置”，不会把人锁死。
+- **边界（诚实说明）**：守门员没在运行、又直接双击浏览器 exe 时挡不住。它是防手滑的软锁，
+  不是防破解的安全产品。详见 [docs/password-gate-design.md](docs/password-gate-design.md)。
+
 ---
 
 ## 4. 架构与技术路线
 
 ```
-run.py                     入口（一条命令启动 / 探针 / 预览 / 自启）
+run.py                     入口（一条命令启动 / 探针 / 预览 / 自启 / --launch-browser 密码门禁）
 guard/
+  gate_flow.py             入口强制层：置前 → 密码窗 → 守门员/Shift 降级 → auth_unlock → 拉起
+  gate_store.py            PBKDF2 摘要 + DPAPI + ACL（gate.dat）
+  gate_ui.py               密码窗/首次设置（Tk，掩码，冷却，空闲取消）
+  auth_state.py            冷却/空闲纯逻辑（单调时钟）
+  launcher.py              浏览器 exe 发现/拉起/置前
+  procwatch.py             进程层补漏（授权票据，只记事件、永不杀进程）
   detect.py                进程预筛 + 可见窗口判定（Toolhelp32 + win32gui）
   machine.py               纯逻辑状态机 idle/counting/absent/interrupt/extend
   questions.py             三问阻断（QuitGate）

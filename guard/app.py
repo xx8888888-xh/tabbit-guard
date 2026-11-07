@@ -18,6 +18,7 @@ from .detect import Presence, SystemPresenceSource
 from .ipc import ControlServer
 from .machine import GuardMachine, MachineConfig, Phase
 from .questions import QUESTIONS, QuitGate, quiz_good
+from .procwatch import ProcWatch
 from .store import ANSWER_LABELS, Store, human_duration, local_date
 from .ui import art
 from .ui.art import build_interrupt_scene, build_quit_scene
@@ -40,6 +41,7 @@ class GuardApp:
         self.source = presence_source or SystemPresenceSource(cfg)
         self.machine = GuardMachine(MachineConfig.from_config(cfg), now=time.monotonic())
         self.gate = QuitGate()
+        self.procwatch = ProcWatch(cfg)   # 进程层补漏：只记日志、永不杀进程
         self.overlay: object | None = None
         self.overlay_count = 0           # 累计打开次数（验收：每次打断只应 +1）
         self._overlay_building = False   # 后台正在拉起 WebView2 宿主（tick 视为阻塞，避免重复触发）
@@ -99,9 +101,12 @@ class GuardApp:
     def start(self, with_panel: bool = True) -> None:
         self.server = ControlServer(self._handle_command, self.store.dir)
         self.server.start_server()
+        self.procwatch.prime(time.monotonic())
         self.log.info("启动：数据目录=%s 后端=%s 自检=%s 冻结=%s",
                       self.store.dir, self.cfg.overlay_backend,
                       (self.selfcheck or {}).get("summary", "未运行"), getattr(sys, "frozen", False))
+        self.store.log("app_start", frozen=bool(getattr(sys, "frozen", False)),
+                       panel=bool(with_panel), pid=os.getpid())
         try:
             from .ui.tray import Tray
             self.tray = Tray(self)
@@ -133,6 +138,12 @@ class GuardApp:
         name = (cmd or {}).get("cmd", "")
         if name == "status":
             return self.status()
+        if name == "auth_unlock":
+            # 入口进程验过密码后告诉守门员“这次启动已授权”；只传路径 + 有效期，不传密码
+            info = self.procwatch.grant(str(cmd.get("exe") or ""), time.monotonic(),
+                                        float(cmd.get("ttl") or 120.0))
+            self.store.log("auth_unlock", exe=info["exe"], ttl=info["ttl"])
+            return {"ok": True, **info}
         if name == "mem":
             return self.mem_report()
         if name in ("overlay_rect", "overlay_metrics"):
@@ -219,6 +230,19 @@ class GuardApp:
             self._last_tick = now
             presence = self.source.poll()
             self._last_status = presence
+            self.procwatch.cfg = self.cfg
+            try:
+                for ev in self.procwatch.observe(now):
+                    kind = ev.get("type", "gate_proc")
+                    self.store.log(kind, **{k: v for k, v in ev.items() if k != "type"})
+            except Exception:
+                pass
+            was_blocked = (self.paused or self.suspended or self.overlay is not None
+                           or self.gate_open or self._overlay_building)
+            if was_blocked:
+                # 界面挡着/系统暂停的这段时间本来就不计时：动作生效前先封账，
+                # 免得“关闭界面那一下”的卡顿把刚授予的延长/新阶段吃掉。
+                self.machine.skip_until(now)
             self._drain_overlay_actions()
             blocked = (self.paused or self.suspended or self.overlay is not None
                        or self.gate_open or self._overlay_building)
@@ -991,6 +1015,7 @@ class GuardApp:
                     "quiz_answers": dict(self.quiz_answers) if self.quiz_answers else None,
                     "overlay_pid": getattr(self.overlay or self.gate_window, "host_pid", None),
                     "selfcheck": self.selfcheck,
+                    "tray": bool(self.tray is not None and getattr(self.tray, "alive", True)),
                     "diagnostics": {"last_export": self.last_export, "note": self.diagnostics_note}},
             "system": {"suspended": self.suspended, "reason": self.suspend_reason,
                        "listener": bool(self.power_listener and self.power_listener.alive()),
@@ -1006,6 +1031,7 @@ class GuardApp:
                        "interval_seconds": round(self.cfg.interval_sec, 1),
                        "background": self.cfg.background_image},
             "gate": {"answered": dict(self.gate.answers), "complete": self.gate.is_complete},
+            "auth": self.procwatch.status(now),
             "clock": {"last_jump": self.clock_jump,
                       "mono_seconds": round(now, 1)},
         }

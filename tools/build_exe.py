@@ -1,8 +1,8 @@
 """构建带图标的启动器 TabbitGuard.exe。
 
 用系统自带的 .NET Framework csc.exe 把一段 C# 启动器编译成 winexe：
-双击 / 计划任务运行时，用 .venv 里的 pythonw.exe 无窗口启动 run.py --hidden；
-调用者带参数时（如 --probe、--preview x.png）原样转发给 run.py。
+双击（无参数）用 .venv 里的 pythonw.exe 无窗口启动 run.py --launch-browser（先出密码窗）；
+调用者带参数时（如 --hidden、--probe、--preview x.png）原样转发给 run.py。
 不联网、不安装依赖，重复运行会覆盖旧 exe。
 """
 from __future__ import annotations
@@ -88,11 +88,11 @@ class TabbitGuardLauncher
             return;
         }
 
-        // 默认只驻留托盘；有参数时原样转发给 run.py
+        // 无参数 = 打开浏览器（先出密码窗）；有参数时原样转发给 run.py
         string arguments;
         if (args.Length == 0)
         {
-            arguments = Quote(runPy) + " --hidden";
+            arguments = Quote(runPy) + " --launch-browser";
         }
         else
         {

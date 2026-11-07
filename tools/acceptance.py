@@ -2155,6 +2155,452 @@ def run_clock_jump(args) -> list[Row]:
     return rows
 
 
+GATE_INSTANCE = "auth_instance.json"
+# 验收固定值：假密码。故意三段拼接：好让“扫描明文”在仓库里真的命中 0 连续字节。
+GATE_FAKE_PW = "test-only" "-not" "-real"
+GATE_PROBE = "scanner-self-test-" "marker"   # 只用来证明扫描器不是空转，不是任何真实密码
+
+
+def _pg_env(gate: Path, extra: dict | None = None) -> dict:
+    drop = {"TABBIT_GUARD_DATA", "TABBIT_GUARD_GATE", "TABBIT_GUARD_FORCE_DEGRADE",
+            "TABBIT_GUARD_LAUNCH_ARGS", "TABBIT_GUARD_AUTH_IDLE", "TABBIT_GUARD_FAKE_DATE"}
+    env = {k: v for k, v in os.environ.items() if k not in drop}
+    env["TABBIT_GUARD_GATE"] = str(gate)
+    if extra:
+        env.update({str(k): str(v) for k, v in extra.items()})
+    return env
+
+
+def _pg_stats(exe: Path) -> dict:
+    from guard.detect import exe_path as _exe_path
+    from guard.detect import normalize_process_name, sample_processes
+
+    target = os.path.normcase(str(Path(exe).resolve()))
+    mine = []
+    for p in sample_processes():
+        if normalize_process_name(p.name) != "tabbitfake":
+            continue
+        path = p.exe or _exe_path(p.pid)
+        if path and os.path.normcase(os.path.abspath(path)) == target:
+            mine.append(p)
+    pids = {p.pid for p in mine}
+    roots = [p.pid for p in mine if p.parent not in pids]
+    wins = 0
+    for pid in pids:
+        try:
+            wins += visible_window_count_for_pid(pid)
+        except Exception:
+            pass
+    return {"count": len(mine), "roots": len(roots), "windows": wins, "pids": sorted(pids)}
+
+
+def _pg_guard_pid(data_dir: Path) -> int:
+    try:
+        return int(json.loads((data_dir / "instance.json").read_text(encoding="utf-8"))["pid"])
+    except Exception:
+        return 0
+
+
+def _pg_quiet(exe: Path, data_dir: Path) -> tuple[int, int, bool]:
+    st = _pg_stats(exe)
+    gpid = _pg_guard_pid(data_dir)
+    return st["count"], st["windows"], bool(gpid and _pid_alive(gpid))
+
+
+def _pg_kill(exe: Path, data_dir: Path) -> None:
+    for pid in _pg_stats(exe)["pids"]:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+    gpid = _pg_guard_pid(data_dir)
+    if gpid and _pid_alive(gpid):
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(gpid)], capture_output=True)
+    try:
+        (data_dir / "instance.json").unlink()
+    except Exception:
+        pass
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline and _pg_quiet(exe, data_dir) != (0, 0, False):
+        time.sleep(0.2)
+
+
+def _pg_build_fake(work: Path) -> Path:
+    exe = work / "fake" / "TabbitFake" / "TabbitFake.exe"
+    if exe.exists():
+        return exe
+    (work / "fake").mkdir(parents=True, exist_ok=True)
+    cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed", "--onedir",
+           "--name", "TabbitFake", "--distpath", str(work / "fake"),
+           "--workpath", str(work / "fakebuild"), "--specpath", str(work / "spec"),
+           str(ROOT / "tools" / "fake_browser.py")]
+    r = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, timeout=300,
+                       encoding="utf-8", errors="replace")
+    if not exe.exists():
+        raise StepFail(f"替身浏览器构建失败：{(r.stderr or r.stdout or '')[-500:]}")
+    return exe
+
+
+def _pg_call(data_dir: Path, cmd: dict, timeout: float = 2.5, tries: int = 10) -> dict:
+    from guard.ipc import send_command_file
+
+    path = data_dir / GATE_INSTANCE
+    last = None
+    for _ in range(tries):
+        last = send_command_file(path, cmd, timeout=timeout)
+        if last is not None:
+            return last
+        time.sleep(0.25)
+    raise StepFail(f"密码窗控制通道无响应：{cmd.get('cmd')}；最后={last}")
+
+
+def _pg_wait_win(data_dir: Path, mode: str, timeout: float) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            st = _pg_call(data_dir, {"cmd": "auth_status"}, tries=2)
+        except StepFail:
+            st = None
+        if st and st.get("mode") == mode and not st.get("done"):
+            return st
+        time.sleep(0.2)
+    raise StepFail(f"等待密码窗超时（{timeout:.0f}s）：mode={mode}")
+
+
+def _pg_wait_status(data_dir: Path, pred, timeout: float) -> dict:
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        last = _pg_call(data_dir, {"cmd": "auth_status"}, tries=2)
+        try:
+            if pred(last):
+                return last
+        except Exception:
+            pass
+        time.sleep(0.2)
+    raise StepFail(f"等待密码窗状态超时：{timeout:.0f}s；最后={last}")
+
+
+def _pg_input(data_dir: Path, field: int, text: str) -> None:
+    _pg_call(data_dir, {"cmd": "auth_input", "field": field, "text": text})
+
+
+def _pg_submit(data_dir: Path) -> None:
+    _pg_call(data_dir, {"cmd": "auth_submit"})
+
+
+def _pg_wait_count(exe: Path, at_least: int, timeout: float) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        st = _pg_stats(exe)
+        if st["count"] >= at_least:
+            return st
+        time.sleep(0.15)
+    raise StepFail(f"等待浏览器进程超时（{timeout:.0f}s）：期望 ≥{at_least}，实际 {_pg_stats(exe)}")
+
+
+def _pg_wait_windows(exe: Path, at_least: int, timeout: float) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        st = _pg_stats(exe)
+        if st["windows"] >= at_least:
+            return st
+        time.sleep(0.15)
+    raise StepFail(f"等待可见窗口超时（{timeout:.0f}s）：期望 ≥{at_least}，实际 {_pg_stats(exe)}")
+
+
+def _pg_wait_exit(proc, timeout: float) -> int:
+    try:
+        return int(proc.wait(timeout=timeout))
+    except Exception:
+        _stop(proc)
+        raise StepFail(f"入口进程没有按时退出（{timeout:.0f}s）")
+
+
+def run_password_gate(args) -> list[Row]:
+    """场景 N：密码门禁——先验后拉、0 明文、进程数矩阵、慢启动不误杀、Shift 降级。"""
+    from guard import gate_store
+
+    work = WORK / "scenario-gate"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True, exist_ok=True)
+    data_dir = work / "data"
+    data_dir.mkdir()
+    gate = work / "gate" / "gate.dat"
+    gate.parent.mkdir(parents=True, exist_ok=True)
+    exe = _pg_build_fake(WORK)   # 替身只构建一次，跨轮复用
+    cfg = Config(process_names=["tabbitfake"], browser_exe=str(exe), absent_end_sec=30)
+    save_config(cfg.normalized(), data_dir / "config.json")
+    rows: list[Row] = []
+    log = (work / "entry.log").open("a", encoding="utf-8")
+    launch_args = json.dumps(["--lifetime", "600"])
+
+    def spawn(extra: dict | None = None):
+        merged = {"TABBIT_GUARD_LAUNCH_ARGS": launch_args}
+        merged.update(extra or {})
+        env = _pg_env(gate, merged)
+        if getattr(args, "exe", None):
+            cmd = [str(args.exe), "--launch-browser", "--test-mode", "--data-dir", str(data_dir)]
+        else:
+            cmd = [sys.executable, "-u", str(ROOT / "run.py"), "--launch-browser", "--test-mode",
+                   "--data-dir", str(data_dir)]
+        return subprocess.Popen(cmd, cwd=_entry_cwd(args), env=env, stdout=log,
+                                stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+
+    def s_setup_mismatch():
+        p = spawn({"TABBIT_GUARD_AUTH_IDLE": "10"})
+        try:
+            _pg_wait_win(data_dir, "setup", 30)
+            _pg_input(data_dir, 1, GATE_FAKE_PW)
+            _pg_input(data_dir, 2, GATE_FAKE_PW + "x")
+            _pg_submit(data_dir)
+            st = _pg_wait_status(data_dir, lambda s: "不一致" in (s.get("message") or ""), 10)
+            assert _pg_stats(exe)["count"] == 0, "密码没设好就不该有浏览器进程"
+            assert not gate.exists(), "两次不一致不该写 gate.dat"
+            _pg_call(data_dir, {"cmd": "auth_cancel"})
+            _pg_wait_exit(p, 15)
+            assert _pg_quiet(exe, data_dir) == (0, 0, False)
+            return f"提示={st['message']}；浏览器 0 进程；gate.dat 未写入"
+        finally:
+            _pg_kill(exe, data_dir)
+
+    def s_setup_ok():
+        p = spawn()
+        try:
+            _pg_wait_win(data_dir, "setup", 30)
+            _pg_input(data_dir, 1, GATE_FAKE_PW)
+            _pg_input(data_dir, 2, GATE_FAKE_PW)
+            _pg_submit(data_dir)
+            _pg_wait_count(exe, 1, 40)
+            _pg_wait_windows(exe, 1, 25)
+            assert gate.exists(), "设置通过后应写出 gate.dat"
+            ok, detail = gate_store.acl_check(gate)
+            assert ok, f"ACL 未生效：{detail}"
+            raw = gate.read_bytes()
+            for enc in ("utf-8", "ascii", "utf-16-le"):
+                assert GATE_FAKE_PW.encode(enc) not in raw, f"gate.dat 里出现了明文（{enc}）"
+            assert _pg_guard_pid(data_dir) and _pid_alive(_pg_guard_pid(data_dir)), "正确密码后守门员应已就绪"
+            _pg_wait_exit(p, 20)
+            return f"gate.dat {len(raw)} 字节；ACL：{detail}；守门员 pid={_pg_guard_pid(data_dir)}"
+        finally:
+            _pg_kill(exe, data_dir)
+
+    def s_scan_secrets():
+        def run_scan(root: Path, data: Path | None, gate_dir: Path | None, needle: str,
+                     extra=None) -> subprocess.CompletedProcess:
+            cmd = [sys.executable, str(ROOT / "tools" / "scan_secrets.py"), "--root", str(root)]
+            if data is not None:
+                cmd += ["--data-dir", str(data)]
+            if gate_dir is not None:
+                cmd += ["--gate-dir", str(gate_dir)]
+            cmd += list(extra or [])
+            return subprocess.run(cmd, input=needle + "\n", capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", env=_pg_env(gate), cwd=str(ROOT),
+                                  timeout=600)
+
+        # 正控：扫描器必须能抓到“看得见的明文”，否则“命中 0”没有意义
+        probe_dir = work / "scan-probe"
+        shutil.rmtree(probe_dir, ignore_errors=True)
+        probe_dir.mkdir(parents=True, exist_ok=True)
+        (probe_dir / "planted.bin").write_bytes(b"..." + GATE_PROBE.encode("utf-8") + b"...")
+        try:
+            pos = run_scan(probe_dir, None, None, GATE_PROBE)
+            assert pos.returncode == 1, f"正控没抓到明文（returncode={pos.returncode}）"
+            assert "命中 1" in (pos.stdout or ""), (pos.stdout or "")[-400:]
+        finally:
+            shutil.rmtree(probe_dir, ignore_errors=True)
+
+        extra = []
+        sample_zip = ROOT / "docs" / "diagnostics-sample.zip"
+        if sample_zip.exists():
+            extra = ["--zip", str(sample_zip)]
+        r = run_scan(ROOT, data_dir, gate.parent, GATE_FAKE_PW, extra)
+        out = (r.stdout or "").strip().splitlines()
+        assert r.returncode == 0, f"命中非 0：{(r.stdout or '')[-400:]}{(r.stderr or '')[-200:]}"
+        assert any("命中 0" in line for line in out), (r.stdout or "")[-400:]
+        return f"正控命中 1（证扫描器有效）；真实扫描 {out[0] if out else '命中 0'}"
+
+    def s_wrong_one():
+        p = spawn()
+        try:
+            _pg_wait_win(data_dir, "unlock", 30)
+            _pg_input(data_dir, 1, "wrong-one")
+            _pg_submit(data_dir)
+            st = _pg_wait_status(data_dir, lambda s: s.get("message") == "再试一次", 10)
+            assert st.get("fails") == 1, f"失败计数不对：{st}"
+            assert _pg_quiet(exe, data_dir) == (0, 0, False), "输错不该拉起任何浏览器/守门员进程"
+            time.sleep(5)
+            assert _pg_quiet(exe, data_dir) == (0, 0, False), "5 秒后仍应 0 进程"
+            _pg_call(data_dir, {"cmd": "auth_esc"})
+            _pg_wait_exit(p, 15)
+            time.sleep(1)
+            assert _pg_quiet(exe, data_dir) == (0, 0, False), "Esc 之后仍应 0 进程"
+            return "输错 1 次→“再试一次”；前后 0 进程（5 秒后仍 0）；Esc 后仍 0"
+        finally:
+            _pg_kill(exe, data_dir)
+
+    def s_wrong_five():
+        p = spawn()
+        try:
+            _pg_wait_win(data_dir, "unlock", 30)
+            for i in range(5):
+                _pg_input(data_dir, 1, f"bad-{i}")
+                _pg_submit(data_dir)
+            st = _pg_wait_status(data_dir, lambda s: s.get("cooling") is True, 15)
+            assert st.get("cooldown_remaining", 0) >= 29, f"冷却时长不对：{st}"
+            assert "还剩" not in (st.get("message") or ""), "不许显示剩余次数"
+            assert _pg_quiet(exe, data_dir) == (0, 0, False)
+            _pg_call(data_dir, {"cmd": "auth_cancel"})
+            _pg_wait_exit(p, 15)
+            return f"连错 5 次→冷却 {st['cooldown_remaining']}s；0 进程"
+        finally:
+            _pg_kill(exe, data_dir)
+
+    def s_cooldown_cancel():
+        p = spawn()
+        try:
+            _pg_wait_win(data_dir, "unlock", 30)
+            for i in range(5):
+                _pg_input(data_dir, 1, f"bad-{i}")
+                _pg_submit(data_dir)
+            _pg_wait_status(data_dir, lambda s: s.get("cooling") is True, 15)
+            _pg_call(data_dir, {"cmd": "auth_cancel"})
+            _pg_wait_exit(p, 15)
+            assert _pg_quiet(exe, data_dir) == (0, 0, False)
+            time.sleep(5)
+            assert _pg_quiet(exe, data_dir) == (0, 0, False), "冷却中取消，5 秒后仍应 0"
+            return "冷却中取消：入口退出，0 进程（5 秒后仍 0）"
+        finally:
+            _pg_kill(exe, data_dir)
+
+    def s_slow_start():
+        p = spawn({"TABBIT_GUARD_LAUNCH_ARGS": json.dumps(["--delay", "3", "--lifetime", "600"])})
+        _pg_wait_win(data_dir, "unlock", 30)
+        _pg_input(data_dir, 1, GATE_FAKE_PW)
+        _pg_submit(data_dir)
+        _pg_wait_count(exe, 1, 45)
+        t_proc = time.monotonic()
+        _pg_wait_windows(exe, 1, 25)
+        t_win = time.monotonic()
+        assert t_win - t_proc >= 2.0, f"窗口来得太快（{t_win - t_proc:.1f}s），无法证明慢启动不误杀"
+        st = _wait(data_dir, lambda s: s["machine"]["phase"] == "counting", 25, "phase=counting")
+        time.sleep(5)
+        stats = _pg_stats(exe)
+        assert stats["count"] >= 1 and stats["windows"] >= 1, f"慢启动被误杀：{stats}"
+        assert st["presence"]["detected"] is True
+        _pg_wait_exit(p, 20)
+        return (f"正确密码→进程出现到窗口 {t_win - t_proc:.1f}s（人为拖慢 3s）；"
+                f"5 秒后仍 {stats['count']} 进程 / {stats['windows']} 窗口；phase=counting")
+
+    def s_already_open():
+        before = _pg_stats(exe)
+        p = spawn()
+        code = _pg_wait_exit(p, 25)
+        assert code == 0, f"入口退出码 {code}"
+        after = _pg_stats(exe)
+        assert after["roots"] == before["roots"], f"只应置前，不应新增根进程：{before} -> {after}"
+        assert after["windows"] >= 1
+        assert not (data_dir / GATE_INSTANCE).exists(), "浏览器已开时不应再弹密码窗"
+        return f"只置前：根进程保持 {after['roots']} 个，未弹密码窗"
+
+    def s_idle_timeout():
+        _pg_kill(exe, data_dir)
+        p = spawn({"TABBIT_GUARD_AUTH_IDLE": "3"})
+        try:
+            _pg_wait_win(data_dir, "unlock", 30)
+            code = _pg_wait_exit(p, 20)
+            assert code == 0, f"空闲取消的退出码 {code}"
+            assert _pg_quiet(exe, data_dir) == (0, 0, False)
+            evs = Store(data_dir).read_events()
+            assert any(e.get("type") == "gate_cancel" and e.get("reason") == "idle_timeout" for e in evs), \
+                "应记录 gate_cancel{reason=idle_timeout}"
+            return "空闲超时（生产 60s，验收缩短为 3s）→ 自动取消，0 进程，事件已记录"
+        finally:
+            _pg_kill(exe, data_dir)
+
+    def s_cancel():
+        p = spawn()
+        try:
+            _pg_wait_win(data_dir, "unlock", 30)
+            _pg_call(data_dir, {"cmd": "auth_cancel"})
+            code = _pg_wait_exit(p, 15)
+            assert code == 0
+            assert _pg_quiet(exe, data_dir) == (0, 0, False)
+            time.sleep(5)
+            assert _pg_quiet(exe, data_dir) == (0, 0, False), "取消 5 秒后仍应 0"
+            return "取消：0 进程（5 秒后仍 0）"
+        finally:
+            _pg_kill(exe, data_dir)
+
+    def s_degrade():
+        _pg_kill(exe, data_dir)
+        try:
+            (data_dir / "instance.json").unlink()
+        except Exception:
+            pass
+        p = spawn({"TABBIT_GUARD_FORCE_DEGRADE": "1"})
+        try:
+            _pg_wait_win(data_dir, "unlock", 30)
+            _pg_input(data_dir, 1, "wrong-degrade")
+            _pg_submit(data_dir)
+            _pg_wait_status(data_dir, lambda s: s.get("message") == "再试一次", 10)
+            assert _pg_stats(exe)["count"] == 0, "降级路也要验密码：错密码不许打开"
+            _pg_input(data_dir, 1, GATE_FAKE_PW)
+            _pg_submit(data_dir)
+            _pg_wait_count(exe, 1, 25)
+            _pg_wait_windows(exe, 1, 15)
+            code = _pg_wait_exit(p, 20)
+            assert code == 0
+            assert not (data_dir / "instance.json").exists(), "降级路不该启动守门员"
+            assert _pg_quiet(exe, data_dir)[2] is False
+            return "Shift 降级：错密码 0 进程；正确密码后浏览器起来、守门员 0 进程"
+        finally:
+            _pg_kill(exe, data_dir)
+
+    def s_proc_layer():
+        _pg_kill(exe, data_dir)
+        guard_proc, guard_log = _spawn(data_dir, local_date())
+        direct = None
+        try:
+            _wait(data_dir, lambda s: s.get("machine") is not None, 30, "守门员启动")
+            direct = subprocess.Popen([str(exe), "--lifetime", "120"], cwd=str(exe.parent),
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, close_fds=True,
+                                      creationflags=0x00000008 | 0x00000200 | 0x08000000)
+            _pg_wait_count(exe, 1, 20)
+            deadline = time.monotonic() + 8
+            seen = False
+            while time.monotonic() < deadline and not seen:
+                seen = any(e.get("type") == "gate_bypass_seen" for e in Store(data_dir).read_events())
+                time.sleep(0.3)
+            assert seen, "绕过入口直开浏览器时，守门员应记 gate_bypass_seen"
+            time.sleep(2)
+            assert _pg_stats(exe)["count"] >= 1, "进程层不许杀进程（宁可漏杀）"
+            return "直开浏览器：只记 gate_bypass_seen，浏览器进程未被杀"
+        finally:
+            if direct is not None:
+                _stop(direct)
+            _stop(guard_proc)
+            guard_log.close()
+            _pg_kill(exe, data_dir)
+
+    try:
+        _step(rows, "N1 设置窗：两次不一致→再试一次，0 进程", s_setup_mismatch)
+        _step(rows, "N2 设置窗：写摘要 + ACL 生效 + 无明文", s_setup_ok)
+        _step(rows, "N3 scan_secrets：仓库/日志/gate.dat 命中 0", s_scan_secrets)
+        _step(rows, "N4 输错 1 次：0 进程，5 秒后仍 0", s_wrong_one)
+        _step(rows, "N5 连错 5 次：冷却 30s，0 进程", s_wrong_five)
+        _step(rows, "N6 冷却中取消：0 进程，5 秒后仍 0", s_cooldown_cancel)
+        _step(rows, "N7 正确密码 + 慢启动 3s：不误杀", s_slow_start)
+        _step(rows, "N8 已开时再点入口：只置前不问", s_already_open)
+        _step(rows, "N9 空闲超时：自动取消，0 进程", s_idle_timeout)
+        _step(rows, "N10 取消：0 进程，5 秒后仍 0", s_cancel)
+        _step(rows, "N11 Shift 降级：验密码，守门员 0", s_degrade)
+        _step(rows, "N12 进程层：只记 bypass、不杀进程", s_proc_layer)
+    finally:
+        _pg_kill(exe, data_dir)
+        log.close()
+        _print_table(rows, "场景N 密码门禁")
+    return rows
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Tabbit Guard 端到端验收")
     ap.add_argument("--rounds", type=int, default=3, help="连跑几轮（默认 3）")
@@ -2201,7 +2647,8 @@ def main(argv=None) -> int:
                                    ("J", run_first_run, "场景J 新用户首次运行"),
                                    ("K", run_diagnostics, "场景K 导出诊断包"),
                                    ("L", run_script_e2e, "场景L 时间压缩剧本"),
-                                   ("M", run_clock_jump, "场景M 时钟跳变容错")):
+                                   ("M", run_clock_jump, "场景M 时钟跳变容错"),
+                                   ("N", run_password_gate, "场景N 密码门禁")):
             if only and key not in only:
                 continue
             print(f"\n########## {label} ##########")

@@ -33,6 +33,8 @@ class Config:
     background_image: str = ""           # 自定义背景（空 = 默认插画）
     background_blur: float = 6.0         # 背景暗化/模糊强度 0–12（0 = 原图）
     theme: str = "cream"
+    # 浏览器可执行文件（密码门禁通过后才拉起；空 = 自动发现）。这里不存任何密码字段。
+    browser_exe: str = ""
     # 全屏层实现：web = WebView2 + 自包含 HTML（默认）；tk = Pillow 静态图兜底
     overlay_backend: str = "web"
     # 打断层落在哪块屏：all = 整个虚拟桌面（默认）；primary = 主屏；active = 鼠标所在屏

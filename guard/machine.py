@@ -61,9 +61,18 @@ class GuardMachine:
         self.last_interrupt_at: float | None = None
 
     # ------------------------------------------------------------------ tick
+    def skip_until(self, now: float) -> None:
+        """把“界面挡着/系统暂停”这段已经过去的时间封账，不计入新阶段。
+
+        场景：点延长那一刻要先关掉全屏层，机器慢时这一步会卡 1–2 秒；如果不封账，
+        这段卡顿会被算进刚授予的延长里，导致“选了 5 分钟只得到 3 分钟”。
+        """
+        if now > self._now:
+            self._now = now
+
     def tick(self, now: float, present: bool, blocked: bool = False) -> TickResult:
         dt = min(max(now - self._now, 0.0), MAX_DT)
-        self._now = now
+        self._now = max(self._now, now)
         res = TickResult()
 
         # 1) 使用会话生命周期

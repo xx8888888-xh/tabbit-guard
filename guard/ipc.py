@@ -14,23 +14,32 @@ def instance_file(data_dir: Path) -> Path:
     return Path(data_dir) / "instance.json"
 
 
-def write_instance(data_dir: Path, port: int) -> None:
+def write_instance(data_dir: Path, port: int, name: str = "instance.json") -> None:
     try:
-        instance_file(data_dir).write_text(json.dumps({"port": port, "pid": __import__("os").getpid()}), encoding="utf-8")
+        (Path(data_dir) / name).write_text(
+            json.dumps({"port": port, "pid": __import__("os").getpid()}), encoding="utf-8")
     except Exception:
         pass
 
 
-def read_port(data_dir: Path) -> int | None:
+def read_port(data_dir: Path, name: str = "instance.json") -> int | None:
+    return read_port_file(Path(data_dir) / name)
+
+
+def read_port_file(path: Path) -> int | None:
     try:
-        raw = json.loads(instance_file(Path(data_dir)).read_text(encoding="utf-8"))
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
         return int(raw["port"])
     except Exception:
         return None
 
 
 def send_command(data_dir: Path, cmd: dict, timeout: float = 1.5) -> dict | None:
-    port = read_port(data_dir)
+    return send_command_file(instance_file(Path(data_dir)), cmd, timeout)
+
+
+def send_command_file(path: Path, cmd: dict, timeout: float = 1.5) -> dict | None:
+    port = read_port_file(path)
     if not port:
         return None
     try:
@@ -43,16 +52,20 @@ def send_command(data_dir: Path, cmd: dict, timeout: float = 1.5) -> dict | None
 
 
 class ControlServer(threading.Thread):
-    def __init__(self, handler, data_dir: Path) -> None:
+    def __init__(self, handler, data_dir: Path, *, port_start: int = PORT_START,
+                 port_range: int = PORT_RANGE, instance_name: str = "instance.json") -> None:
         super().__init__(daemon=True)
         self.handler = handler
         self.data_dir = Path(data_dir)
+        self.port_start = int(port_start)
+        self.port_range = int(port_range)
+        self.instance_name = instance_name
         self.port: int | None = None
         self._sock: socket.socket | None = None
         self._stop = threading.Event()
 
     def start_server(self) -> int | None:
-        for port in range(PORT_START, PORT_START + PORT_RANGE):
+        for port in range(self.port_start, self.port_start + self.port_range):
             try:
                 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -61,7 +74,7 @@ class ControlServer(threading.Thread):
                 s.settimeout(0.5)
                 self._sock = s
                 self.port = port
-                write_instance(self.data_dir, port)
+                write_instance(self.data_dir, port, self.instance_name)
                 self.start()
                 return port
             except OSError:
@@ -101,6 +114,6 @@ class ControlServer(threading.Thread):
         except Exception:
             pass
         try:
-            instance_file(self.data_dir).unlink()
+            (self.data_dir / self.instance_name).unlink()
         except Exception:
             pass

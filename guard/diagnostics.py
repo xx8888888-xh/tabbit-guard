@@ -373,6 +373,13 @@ def build_diagnostic_zip(*, store: Store, cfg, out_dir: Path | str,
     else:
         missing.append("最近一次打断截图（还没打断过，或截图还没写完）")
 
+    # 密码摘要（gate.dat）刻意不在诊断包内；即使有人把它塞进数据目录也拒绝打包
+    dropped = [name for name in entries if Path(name).name.lower() == "gate.dat"]
+    for name in dropped:
+        entries.pop(name, None)
+    if dropped:
+        removed.append("gate.dat（密码摘要文件，不打包）")
+
     created = datetime.fromtimestamp(now).astimezone().isoformat(timespec="seconds")
     entries["README.txt"] = _readme(created, days, items, missing, removed, config_problem)
 
