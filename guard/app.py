@@ -39,6 +39,11 @@ class GuardApp:
         self.store = store
         self.test_mode = test_mode
         self.selfcheck = selfcheck or {}
+        # 真渲染自检没过（字体没加载 / 已知中文串画不出字形 / 视口不对）：
+        # 主题界面整体禁用，宁可什么都不弹，也不弹乱码。退化成最小安全界面。
+        self.ui_safe = not bool(self.selfcheck.get("render_ok", True))
+        self._safe_notice_shown = False
+        self._interrupt_shown_at = 0.0
         self.source = presence_source or SystemPresenceSource(cfg)
         self.machine = GuardMachine(MachineConfig.from_config(cfg), now=time.monotonic())
         self.gate = QuitGate()
@@ -48,6 +53,7 @@ class GuardApp:
         self._overlay_building = False   # 后台正在拉起 WebView2 宿主（tick 视为阻塞，避免重复触发）
         self._prev_foreground = 0        # 打断前的前台窗口，收起后还给它
         self._overlay_kind = ""          # interrupt / lock（锁定期倒计时页）
+        self._overlay_title = ""         # 最近一次下发的标题（运行期编码证据用）
         # 去抖：连续 N 个 0.5s 采样同一状态才算数（cfg.focus_debounce_sec，默认 1 秒 = 2 个采样）
         self._count_streak = 0
         self._unfocus_streak = 0
@@ -119,6 +125,12 @@ class GuardApp:
                       (self.selfcheck or {}).get("summary", "未运行"), getattr(sys, "frozen", False))
         self.store.log("app_start", frozen=bool(getattr(sys, "frozen", False)),
                        panel=bool(with_panel), pid=os.getpid())
+        if self.ui_safe:
+            code = self.selfcheck.get("code") or "SC_UNKNOWN"
+            self.store.log("ui_safe_only", code=code, summary=self.selfcheck.get("summary", ""))
+            self.log.warning("渲染自检未通过（%s）：主题界面已禁用，改用最小安全界面", code)
+            self._notify("界面已降级",
+                         f"渲染自检没通过（{code}），这次只能用系统字体的安全界面，不显示主题界面。")
         # 守门员真的起来了（手动启动或冷却到期后的拉起）：清掉上次退出标记。
         # 不清的话 state.json 里旧的 quit_at 会继续拦住下一次入口。
         self.quit_at = 0.0
@@ -228,6 +240,8 @@ class GuardApp:
     def _tick(self) -> None:
         try:
             if self._quitting:
+                # 退出收尾在后台线程做；主线程只等“销毁窗口”这一条命令，避免界面假死
+                self._poll_quit()
                 return
             self.poll_commands()
             self._drain_power()
@@ -283,6 +297,19 @@ class GuardApp:
                 # 免得“关闭界面那一下”的卡顿把刚授予的延长/新阶段吃掉。
                 self.machine.skip_until(now)
             self._drain_overlay_actions()
+            # 不置顶之后的新漏洞：用户把浏览器切回前台继续看 = 不理会提醒。
+            # 打断界面本身不计时，若不收口就等于“关掉提醒即可无限看”。
+            # 超过 interrupt_ignore_sec（默认 30s）仍在看，按“我去学习”处理（最小化 + 5 分钟锁定）。
+            if (self.machine.phase == Phase.INTERRUPT and self.overlay is not None
+                    and self._overlay_kind == "interrupt"
+                    and float(getattr(self.cfg, "interrupt_ignore_sec", 0.0) or 0.0) > 0
+                    and presence.foreground
+                    and (now - self._interrupt_shown_at) >= float(self.cfg.interrupt_ignore_sec)):
+                self.store.log("interrupt_ignored",
+                               seconds=round(now - self._interrupt_shown_at, 1),
+                               phase=self.machine.phase.value, browser_foreground=True,
+                               threshold=float(self.cfg.interrupt_ignore_sec))
+                self.study_flow(reason="ignored")
             blocked = (self.paused or self.suspended or self.gate_open or self._overlay_building
                        or (self.overlay is not None and not lock_layer))
             if lag >= 1.5:
@@ -496,6 +523,7 @@ class GuardApp:
             "session_seconds": round(self.machine.session_watched, 1),
         })
         spec = self.interrupt_spec(summary)
+        self._overlay_title = str(spec.get("title") or "")
 
         def scene_factory():
             (vw, vh) = art_size_for_screen()
@@ -518,7 +546,7 @@ class GuardApp:
         # WebView2 宿主的创建/首帧可能要几秒（冷启动），不能在 Tk 主线程上等：
         # 否则 tick 停摆、状态查询变慢，甚至打断层迟迟不出现。放后台线程，好了再回主线程挂上。
         # tk 兜底后端创建极快，仍然同步走主线程（Tk 控件只能在主线程建）。
-        if getattr(self.cfg, "overlay_backend", "web") == "web":
+        if getattr(self.cfg, "overlay_backend", "web") == "web" and not self.ui_safe:
             self._overlay_building = True
             import threading
 
@@ -576,14 +604,25 @@ class GuardApp:
 
     def _finish_interrupt(self) -> None:
         self.overlay_count += 1
-        self.log.info("打断 #%d：后端=%s", self.overlay_count,
-                      "web" if getattr(self.overlay, "last_info", None) else "tk")
+        self._interrupt_shown_at = time.monotonic()
+        backend = "web" if hasattr(self.overlay, "webview2") else "tk"
+        self._log_overlay_title(backend)
+        self.log.info("打断 #%d：后端=%s", self.overlay_count, backend)
         self._notify("该休息啦～", f"你在 Tabbit 里已经待了 {human_duration(self.machine.session_watched)}")
         self._capture_interrupt_shot()
+
+    def _log_overlay_title(self, backend: str) -> None:
+        """运行期证据：标题原样（repr）+ 实际后端，web/tk 各记各的，验收据此判定乱码。"""
+        title = str(getattr(self, "_overlay_title", "") or "")
+        self.store.log("overlay_title", title=title, path=backend)
+        self.log.info("overlay_title=%r path=%s utf8_bytes=%d", title, backend,
+                      len(title.encode("utf-8")))
 
     def _finish_lock(self) -> None:
         """锁定期倒计时页：只记日志（不弹通知、不截“打断”图）。"""
         self._lock_shown_left = int(self.machine.lock_left)
+        backend = "web" if hasattr(self.overlay, "webview2") else "tk"
+        self._log_overlay_title(backend)
         self.log.info("锁定期页面：剩余 %.0fs，可续 %.0fs", self.machine.lock_left,
                       self.machine.remaining_cycle_allowance())
         self.store.log("lock_layer_shown", lock_left=round(self.machine.lock_left, 1),
@@ -673,7 +712,7 @@ class GuardApp:
 
                 # 预热在后台线程里等，不卡界面；给 45s，机器繁忙/首次冷启动也能拉起来
                 ov = WebOverlay(None, bounds=winutil.overlay_bounds(self.cfg.overlay_monitor),
-                                start_timeout=45.0)
+                                start_timeout=45.0, on_top=bool(self.cfg.overlay_topmost))
                 with self._warm_lock:
                     if self._quitting:
                         ov.close()
@@ -732,6 +771,7 @@ class GuardApp:
         if self.machine.phase != Phase.LOCKED:
             return
         spec = self.lock_spec()
+        self._overlay_title = str(spec.get("title") or "")
         allowance = self.machine.remaining_cycle_allowance()
         body = ["你刚点了「我去学习」，这 5 分钟内不能再看。",
                 "想继续？可以续期，但每个 20 分钟周期最多只能续 5 分钟。"]
@@ -904,7 +944,9 @@ class GuardApp:
                        phase=self.machine.phase.value,
                        lock_left=round(self.machine.lock_left, 1),
                        extend_left=round(self.machine.extra_left, 1))
+        t0 = time.monotonic()
         self._restore_browser("dev_exit")
+        self.store.log("dev_exit_restore", ms=round((time.monotonic() - t0) * 1000.0, 1))
         self.finish_quit(reason=ExitReason.DEV)
 
     # --------------------------------------------------------- 三问（HTML 层）
@@ -1129,10 +1171,16 @@ class GuardApp:
         self.gate_open = False
 
     def finish_quit(self, reason: ExitReason | None = None) -> None:
-        """三问答完才走到这里：落盘答案 + 结算 -> 真正退出。
+        """三问答完/开发者退出才走到这里：落盘 + 结算 -> 真正退出。
 
-        `reason` 决定冷却分流；不传时按退出来源 + 当前状态归类（三问退出）。
+        **必须“点了就有反应”**：所有窗口同步收掉只花几十毫秒，可能阻塞的收尾
+        （托盘、控制通道、预热宿主）挪到后台线程；2.5 秒兜底强杀。
+        旧实现把 close_overlay(wait=True) / _close_warm(wait=True) / tray.stop() 全放在
+        Tk 主线程上，宿主退出慢时界面直接假死（用户看到的就是“卡很久才退出”）。
         """
+        if self._quitting:
+            return
+        t0 = time.monotonic()
         print("[quit] 开始退出收尾", file=sys.stderr, flush=True)
         if reason is None:
             reason = classify_quiz_exit(self._quit_source, self.machine.state_code())
@@ -1156,27 +1204,47 @@ class GuardApp:
                       self.machine.window_watched(), self.machine.session_watched,
                       summary.interrupts, summary.extends, self.quit_reason)
         self._save_state()
-        # 兜底：数据已全部落盘，之后任何一步卡住都强行在 8 秒内结束进程
-        self._hard_exit_guard(8.0)
         self._quitting = True
+        # 1) 同步：把能看见的窗口立刻收掉（close() 只发命令，不等子进程）
         self.close_gate()
-        self.close_overlay(wait=True)
-        self._close_warm(wait=True)
-        print("[quit] 全屏层已释放", file=sys.stderr, flush=True)
-        if self.tray is not None:
+        self.close_overlay(wait=False, restore_focus=False)
+        self._close_warm(wait=False)
+        self.store.log("quit_teardown", stage="windows_closed",
+                       elapsed=round(time.monotonic() - t0, 3))
+        print(f"[quit] 窗口已收（{round(time.monotonic() - t0, 3)}s）", file=sys.stderr, flush=True)
+        # 2) 兜底：数据已落盘，之后任何一步卡住都强行在 2.5 秒内结束进程
+        self._hard_exit_guard(2.5)
+        # 3) 异步：托盘/电源监听/控制通道这些可能阻塞的收尾
+        threading.Thread(target=self._teardown_worker, args=(t0,), daemon=True).start()
+
+    def _teardown_worker(self, t0: float) -> None:
+        for name, fn in (("tray", lambda: self.tray.stop() if self.tray is not None else None),
+                         ("power", self._stop_power),
+                         ("server", lambda: self.server.stop() if self.server is not None else None)):
             try:
-                self.tray.stop()
-            except Exception:
-                pass
-        print("[quit] 托盘已停止", file=sys.stderr, flush=True)
-        self._stop_power()
-        if self.server is not None:
-            self.server.stop()
-        print("[quit] 控制通道已关闭，准备销毁窗口", file=sys.stderr, flush=True)
+                fn()
+            except Exception as exc:
+                self.store.log("quit_teardown_error", step=name,
+                               error=f"{type(exc).__name__}: {exc}")
+            self.store.log("quit_teardown", stage=name, elapsed=round(time.monotonic() - t0, 3))
         try:
-            self.root.after(80, self.root.destroy)
-        except tk.TclError:
+            self.commands.put({"cmd": "tk_destroy"})
+        except Exception:
             pass
+
+    def _poll_quit(self) -> None:
+        """退出态下主线程只处理“销毁窗口”，其余命令一律丢弃（不再建界面）。"""
+        while True:
+            try:
+                item = self.commands.get_nowait()
+            except Exception:
+                return
+            if isinstance(item, dict) and item.get("cmd") == "tk_destroy":
+                try:
+                    self.root.destroy()
+                except tk.TclError:
+                    pass
+                return
 
     def _hard_exit_guard(self, delay: float = 5.0) -> None:
         def bang() -> None:

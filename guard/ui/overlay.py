@@ -21,11 +21,13 @@ class FullscreenOverlay:
 
     def __init__(self, root: tk.Misc, scene: Scene, on_action: Callable[[str], None], *,
                  enforce_focus: bool = False, cursor: str = "arrow",
-                 bounds: tuple[int, int, int, int] | None = None) -> None:
+                 bounds: tuple[int, int, int, int] | None = None,
+                 on_top: bool = False) -> None:
         self.root = root
         self.scene = scene
         self.on_action = on_action
         self.enforce_focus = enforce_focus
+        self.on_top = bool(on_top)
         self._closed = False
         self._photos: dict[str, dict[str, ImageTk.PhotoImage]] = {}
         self._items: dict[str, int] = {}
@@ -37,7 +39,7 @@ class FullscreenOverlay:
         self.win.overrideredirect(True)
         self.win.geometry(f"{vw}x{vh}+{vx}+{vy}")
         self.win.configure(bg=BG)
-        self.win.attributes("-topmost", bool(enforce_focus))
+        self.win.attributes("-topmost", bool(self.on_top))
         try:
             self.win.wm_attributes("-alpha", 0.0)  # 先透明，画完再显示，避免白闪
         except tk.TclError:
@@ -61,10 +63,12 @@ class FullscreenOverlay:
         if enforce_focus:
             winutil.force_foreground(self.hwnd, self.win.winfo_id())
             self.win.focus_force()
-        else:
-            # 不置顶也不抢焦点：只把窗口提到本进程内的最前，然后立刻降级为非置顶
+        elif not self.on_top:
+            # 默认（不置顶也不抢焦点）：只把窗口提到本进程内的最前，然后立刻降级为非置顶
             winutil.demote_window(self.hwnd)
-            self.win.lift()
+        # 映射之后再设一次：Tk 的 -topmost 要在窗口真正显示后才进 WS_EX_TOPMOST
+        self.win.attributes("-topmost", bool(self.on_top))
+        self.win.lift()
         winutil.flash_taskbar(self.hwnd, count=2)
         try:
             self.win.wm_attributes("-alpha", 1.0)
@@ -155,15 +159,16 @@ class FullscreenOverlay:
             return
         try:
             if self.enforce_focus:
-                # 用户主动打开（退出问卷）：允许焦点落上来，但不置顶
+                # 用户主动打开（退出问卷）：允许焦点落上来
                 if winutil.foreground_hwnd() != self.hwnd:
                     winutil.force_foreground(self.hwnd, self.win.winfo_id())
-            else:
-                # 非置顶路径：不抢焦点，只在前 20 秒闪任务栏提醒
+            if not self.on_top:
+                # 默认（不置顶）：不抢焦点，只在前 20 秒闪任务栏提醒；
+                # 置顶开启时不能再 demote，否则会把刚设好的 -topmost 抹掉。
                 winutil.demote_window(self.hwnd)
-                if self._flash_left > 0:
-                    self._flash_left -= 1
-                    winutil.flash_taskbar(self.hwnd, count=2)
+            if self._flash_left > 0:
+                self._flash_left -= 1
+                winutil.flash_taskbar(self.hwnd, count=2)
         except Exception:
             pass
         try:

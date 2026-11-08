@@ -213,7 +213,7 @@ def selftest() -> bool:
         exe = DIST / "TabbitGuard.exe"
         t0 = time.monotonic()
         proc = subprocess.run([str(exe), "--data-dir", str(data), "--selfcheck"],
-                              cwd=str(DIST), capture_output=True, text=True, timeout=60,
+                              cwd=str(DIST), capture_output=True, text=True, timeout=150,
                               encoding="utf-8", errors="replace")
         log = data / "events.jsonl"
         report = {}
@@ -231,13 +231,19 @@ def selftest() -> bool:
                                encoding="utf-8", errors="replace")
         png_ok = png.exists() and png.stat().st_size > 10_000
         print(f"[selftest] --selfcheck 退出码 {proc.returncode}，{report.get('summary', '无记录')}")
+        print(f"[selftest] exe_mtime={report.get('exe_mtime')} exe_sha8={report.get('exe_sha8')} "
+              f"html_build={report.get('html_build')} render_ok={report.get('render_ok')}")
         for item in report.get("items", []):
-            print(f"  - {item.get('key')}: {'OK' if item.get('ok') else 'MISS'} {item.get('detail')}")
+            print(f"  - {item.get('key')}: {'OK' if item.get('ok') else 'MISS'} "
+                  f"[{item.get('code') or '-'}] {item.get('detail')}")
         print(f"[selftest] --preview 退出码 {proc2.returncode}，PNG "
               f"{png.stat().st_size if png.exists() else 0} 字节，用时 {time.monotonic() - t0:.1f}s")
         if proc.returncode not in (0, 2):
             print((proc.stdout or "")[-800:], (proc.stderr or "")[-800:])
-        return report.get("total") == 4 and png_ok and proc2.returncode == 0
+        # 绿的硬条件：自检整体通过 + 真渲染两种尺寸都通过 + 预览图 + 报告里的 exe 指纹与产物一致
+        exe_mtime = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(exe.stat().st_mtime))
+        return (bool(report.get("ok")) and report.get("render_ok") is not False
+                and report.get("exe_mtime") == exe_mtime and png_ok and proc2.returncode == 0)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import subprocess
@@ -68,10 +69,12 @@ def _selfcheck_cli() -> int:
 
     store = Store(data_dir())
     cfg = load_config(store.config_path)
-    report = run_selfcheck(cfg, store)
+    report = run_selfcheck(cfg, store, render=getattr(cfg, "render_selfcheck", True))
     store.log("selfcheck", ok=report["ok"], passed=report["passed"], total=report["total"],
-              summary=report["summary"], seconds=report["seconds"],
-              items=[{k: it[k] for k in ("key", "ok", "detail", "hint")} for it in report["items"]])
+              summary=report["summary"], seconds=report["seconds"], code=report["code"],
+              render_ok=report["render_ok"], exe_mtime=report["exe_mtime"],
+              exe_sha8=report["exe_sha8"], html_build=report["html_build"], frozen=report["frozen"],
+              items=[{k: it[k] for k in ("key", "ok", "detail", "hint", "code")} for it in report["items"]])
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["ok"] else 2
 
@@ -230,6 +233,57 @@ def _powershell(script: str) -> subprocess.CompletedProcess:
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "TabbitGuard"
+
+# 启动闸门：这些自检项失败 = 程序不可用/界面必然出错，必须挡住，不许“带病启动”。
+# webview2 缺失与渲染失败不在其中：前者按设计退回 tk 兜底，后者切最小安全界面，
+# 都是明确的降级路径，不是“看起来在跑、其实坏了”。
+SELFCHECK_FAILURE_NAME = "selfcheck_failed.json"
+SELFCHECK_BLOCK_KEYS = ("html", "font", "config", "unknown")
+
+
+def _selfcheck_blocking(report: dict) -> list[dict]:
+    """返回必须阻断启动的失败项；空列表 = 可以继续启动。"""
+    return [it for it in (report.get("items") or [])
+            if not it.get("ok") and str(it.get("key")) in SELFCHECK_BLOCK_KEYS]
+
+
+def _write_selfcheck_failure(data_dir: Path, report: dict, items: list[dict]) -> Path | None:
+    """把失败项落成入口层可读的标记（不含任何密码/答案），失败本身不抛异常。"""
+    payload = {
+        "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "code": report.get("code") or "",
+        "summary": report.get("summary") or "",
+        "exe_mtime": report.get("exe_mtime") or "",
+        "exe_sha8": report.get("exe_sha8") or "",
+        "items": [{k: it.get(k, "") for k in ("key", "label", "detail", "hint", "code")}
+                  for it in items],
+    }
+    path = Path(data_dir) / SELFCHECK_FAILURE_NAME
+    try:
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        return path
+    except Exception:
+        return None
+
+
+def _apply_selfcheck_gate(report: dict, store, data_dir: Path) -> int | None:
+    """自检闸门：必须阻断时写事件 + 标记并返回 3；通过时清掉旧标记并返回 None。"""
+    items = _selfcheck_blocking(report)
+    marker = Path(data_dir) / SELFCHECK_FAILURE_NAME
+    if items:
+        _write_selfcheck_failure(data_dir, report, items)
+        store.log("selfcheck_failed", code=report.get("code") or "",
+                  summary=report.get("summary") or "",
+                  items=[{k: it.get(k, "") for k in ("key", "label", "detail", "hint", "code")}
+                         for it in items])
+        return 3
+    try:
+        marker.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+    return None
 
 
 def _autostart_command() -> str:
@@ -418,15 +472,32 @@ def _run_gui(args) -> int:
 
     from guard.selfcheck import run_selfcheck
 
-    selfcheck = run_selfcheck(cfg, store)
+    selfcheck = run_selfcheck(cfg, store, render=getattr(cfg, "render_selfcheck", True))
     store.log("selfcheck", ok=selfcheck["ok"], passed=selfcheck["passed"],
               total=selfcheck["total"], summary=selfcheck["summary"],
-              seconds=selfcheck["seconds"],
-              items=[{k: it[k] for k in ("key", "ok", "detail", "hint")} for it in selfcheck["items"]])
+              seconds=selfcheck["seconds"], code=selfcheck["code"],
+              render_ok=selfcheck["render_ok"], exe_mtime=selfcheck["exe_mtime"],
+              exe_sha8=selfcheck["exe_sha8"], html_build=selfcheck["html_build"],
+              frozen=selfcheck["frozen"],
+              items=[{k: it[k] for k in ("key", "ok", "detail", "hint", "code")} for it in selfcheck["items"]])
     print(f"[selfcheck] {selfcheck['summary']}", flush=True)
     for it in selfcheck["items"]:
         if not it["ok"]:
-            print(f"[selfcheck] {it['label']}：{it['hint']}", flush=True)
+            print(f"[selfcheck] {it['label']}（{it.get('code') or '-'}）：{it['hint']}", flush=True)
+    if not selfcheck.get("render_ok", True):
+        # 真渲染没过：宁可什么都不弹，也不弹乱码。主题界面整体禁用，改用最小安全界面。
+        print(f"[selfcheck] 渲染自检未通过（{selfcheck['code']}）：主题界面已禁用，"
+              "改用最小安全界面（纯系统控件 + 系统字体）", flush=True)
+
+    # 启动闸门：必须在建 Tk/托盘/面板之前判定；失败不建任何界面，直接退出 3。
+    gate_code = _apply_selfcheck_gate(selfcheck, store, d)
+    if gate_code is not None:
+        blocking = _selfcheck_blocking(selfcheck)
+        print(f"[selfcheck] 启动被阻止：{selfcheck['summary']}", flush=True)
+        for it in blocking:
+            print(f"[selfcheck] {it['label']}（{it.get('code') or '-'}）：{it['detail']}", flush=True)
+        print(f"[selfcheck] 已写 selfcheck_failed 事件与标记：{d / SELFCHECK_FAILURE_NAME}", flush=True)
+        return gate_code
 
     from guard.ui import icons
 
@@ -490,6 +561,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--web-host", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--html", default="", help=argparse.SUPPRESS)
     parser.add_argument("--bounds", default="0,0,0,0", help=argparse.SUPPRESS)
+    parser.add_argument("--topmost", type=int, default=None, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     no_args = not (argv if argv is not None else sys.argv[1:])
 
@@ -499,6 +571,12 @@ def main(argv: list[str] | None = None) -> int:
         extra = ["--bounds", args.bounds]
         if args.html:
             extra = ["--html", args.html] + extra
+        # 这两个参数必须原样转给宿主：--probe 是渲染自检入口（漏掉会让自检永远等不到
+        # probe 事件、构建卡在 150s 超时）；--topmost 是配置 overlay_topmost 的唯一通路。
+        if args.probe:
+            extra += ["--probe"]
+        if args.topmost is not None:
+            extra += ["--topmost", str(args.topmost)]
         return web_host_main(extra)
 
     if args.data_dir:

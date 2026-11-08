@@ -66,5 +66,8 @@ def test_selfcheck_cli_writes_event(tmp_path, monkeypatch):
     assert log.exists()
     events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
     rec = [e for e in events if e.get("type") == "selfcheck"]
-    assert rec and rec[-1]["total"] == 4
+    # 静态 4 项 + 窗口/全屏真渲染 2 项（渲染项会起宿主进程，故用 >=4 并校验结构与指纹）
+    assert rec and rec[-1]["total"] >= 4
     assert rec[-1]["summary"]
+    assert "exe_mtime" in rec[-1] and rec[-1]["exe_mtime"]
+    assert "render_ok" in rec[-1] and isinstance(rec[-1]["render_ok"], bool)

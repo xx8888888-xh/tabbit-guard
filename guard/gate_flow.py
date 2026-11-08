@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import queue
 import subprocess
@@ -283,6 +284,29 @@ _REASON_TEXT = {
     "developer": "开发者退出",
 }
 
+# 守门员启动失败时，把上次被闸门挡下的自检项带给用户（只读标记，不含密码）
+SELFCHECK_FAILURE_NAME = "selfcheck_failed.json"
+
+
+def selfcheck_failure_note(data_dir: Path) -> str:
+    """读取 `selfcheck_failed.json`，拼成弹框里的一段；没有/读不了就返回空串。"""
+    try:
+        data = json.loads((Path(data_dir) / SELFCHECK_FAILURE_NAME).read_text(encoding="utf-8"))
+    except Exception:
+        return ""
+    items = data.get("items") or []
+    if not items:
+        return ""
+    lines = [f"上次启动自检未通过：{data.get('summary') or '有失败项'}（{data.get('code') or '-'}）"]
+    for it in items[:6]:
+        detail = str(it.get("detail") or "").strip()
+        hint = str(it.get("hint") or "").strip()
+        row = f"  · {it.get('label') or it.get('key')}：{detail}"
+        if hint:
+            row += f"\n    {hint}"
+        lines.append(row)
+    return "\n".join(lines)
+
 
 def _ask_browser() -> str:
     import tkinter as tk
@@ -423,7 +447,9 @@ def run_entry(data_dir: Path, *, test_mode: bool = False, degrade: bool = False)
     finally:
         wait_ui.close()
     if not ok:
-        store.log("gate_guard_fail", reason=why, source="entry")
+        note = selfcheck_failure_note(data_dir)
+        store.log("gate_guard_fail", reason=why, source="entry",
+                  selfcheck_note=bool(note))
         _error_dialog(
             "守门员没有起来，浏览器没有打开",
             "为了不让你绕过守门员裸开浏览器，这次启动已放弃。\n\n"
@@ -431,7 +457,8 @@ def run_entry(data_dir: Path, *, test_mode: bool = False, degrade: bool = False)
             "  1) 稍等几秒再点一次快捷方式（刚登录时守门员可能还在冷启动）；\n"
             "  2) 或者按住 Shift 再点快捷方式：只校验密码，直接打开浏览器（不启动守门员）。\n\n"
             f"原因：{why}\n"
-            "日志：%APPDATA%\\TabbitGuard\\logs\\guard.log",
+            + (f"\n{note}\n" if note else "")
+            + "日志：%APPDATA%\\TabbitGuard\\logs\\guard.log",
         )
         return 3
 

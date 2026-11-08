@@ -28,30 +28,45 @@ from pathlib import Path
 import webview
 
 
+def _is_utf8(stream) -> bool:
+    if stream is None:
+        return False
+    enc = getattr(stream, "encoding", None)
+    if not enc:
+        return False
+    return enc.lower().replace("-", "").replace("_", "") in ("utf8", "utf8bom", "utf8mb4")
+
+
+def _ensure_utf8(stream, fd: int, mode: str, fallback):
+    """强制以 UTF-8 接管 0/1/2 号句柄。
+
+    冻结成无控制台 exe 后，Python 给 sys.stdin/stdout 挂的是**系统 ANSI 代码页**
+    （简体中文机器上是 cp936/GBK）。中文 spec 从父进程按 UTF-8 写进管道，这里却按
+    GBK 解，标题就变成「鍏堝仠…」这种 mojibake；而回写 stdout 时又按 GBK 编回，
+    父进程按 UTF-8 解，两边正好抵消——所以任何「发过去再读回来比对」的校验都查不出来。
+    这就是标题乱码的真因，必须在这里（注入点）按 UTF-8 接管，而不是在读 HTML 时兜底。
+    """
+    if _is_utf8(stream):
+        return stream
+    try:
+        if mode == "r":
+            return open(fd, "r", encoding="utf-8", closefd=False)
+        return open(fd, "w", encoding="utf-8", buffering=1, closefd=False)
+    except Exception:
+        return stream if stream is not None else fallback
+
+
 def _open_streams():
-    """冻结成无控制台 exe 后 sys.stdin/stdout/stderr 可能是 None：直接接管 CRT 的 0/1/2 号句柄。"""
-    inp, out, err = sys.stdin, sys.stdout, sys.stderr
-    if out is None:
-        try:
-            out = open(1, "w", encoding="utf-8", buffering=1, closefd=False)
-        except Exception:
-            out = open(os.devnull, "w", encoding="utf-8")
-    if err is None:
-        try:
-            err = open(2, "w", encoding="utf-8", buffering=1, closefd=False)
-        except Exception:
-            err = out
-    if inp is None:
-        try:
-            inp = open(0, "r", encoding="utf-8", closefd=False)
-        except Exception:
-            inp = io.StringIO("")
+    inp = _ensure_utf8(sys.stdin, 0, "r", io.StringIO(""))
+    out = _ensure_utf8(sys.stdout, 1, "w", io.StringIO(""))
+    err = _ensure_utf8(sys.stderr, 2, "w", out)
     return inp, out, err
 
 
 _STDIN, _STDOUT, _STDERR = _open_streams()
 
 _user32 = ctypes.WinDLL("user32", use_last_error=True)
+HWND_TOPMOST = ctypes.c_void_p(-1)
 HWND_NOTOPMOST = ctypes.c_void_p(-2)
 SWP_SHOWWINDOW = 0x0040
 SWP_NOACTIVATE = 0x0010
@@ -247,7 +262,8 @@ class Bridge:
 
 
 class Host:
-    def __init__(self, html: Path, bounds: tuple[int, int, int, int], probe: bool = False) -> None:
+    def __init__(self, html: Path, bounds: tuple[int, int, int, int], probe: bool = False,
+                 on_top: bool | None = None) -> None:
         self.html = html
         self.bounds = bounds
         self.probe = probe
@@ -260,8 +276,9 @@ class Host:
         self._allow_close = False
         self._visible = False
         self.title = "TabbitGuardOverlay"
-        # 测试阶段：不置顶、不抢焦点。需要时用环境变量临时打开（给旧验收用例留口子）
-        self.on_top = os.environ.get("TABBIT_GUARD_ON_TOP") == "1"
+        # 测试阶段默认不置顶、不抢焦点。置顶能力只保留给配置 overlay_topmost
+        # 经 `--topmost 1` 显式开启；不再认环境变量，避免测试机上被残留变量偷偷置顶。
+        self.on_top = bool(on_top)
 
     # ------------------------------------------------------------------ 生命周期
     def start(self) -> None:
@@ -287,13 +304,18 @@ class Host:
     def _after_start(self) -> None:
         log("after_start: gui loop up")
         deadline = time.monotonic() + 20
+        page = None
         while time.monotonic() < deadline:
             try:
-                if self.window.evaluate_js("typeof window.GuardScreen") == "object":
+                page = self.window.evaluate_js("typeof window.GuardScreen")
+                if page == "object":
                     break
             except Exception:
-                pass
+                page = None
             time.sleep(0.1)
+        if page != "object":
+            # 页面脚本没跑起来（file:// 加载失败/被拦/解析报错）——记下当时看到的值
+            log(f"page not ready: typeof GuardScreen={page!r}")
         self.window.evaluate_js(INJECT)
         self.hwnd = find_hwnd(self.title)
         self._pin()
@@ -308,6 +330,15 @@ class Host:
     def _probe_worker(self) -> None:
         """自检：真的把首屏显示出来，用首屏同一个字体栈画一段中文，再取字形证据。"""
         try:
+            # 页面脚本可能比 ready 事件晚到（file:// 冷启动、首次建 profile），
+            # 再等最多 15 秒，别把"还没加载完"误判成渲染失败。
+            for _ in range(150):
+                try:
+                    if self.window.evaluate_js("typeof window.GuardScreen") == "object":
+                        break
+                except Exception:
+                    pass
+                time.sleep(0.1)
             spec = {
                 "theme": "cream", "title": "先停一下下吧～", "minutes": 5, "session": 1,
                 "stats": {"count": 1, "minutes": 0}, "extendOptions": [1, 2, 3, 4, 5],
@@ -318,8 +349,10 @@ class Host:
                 "document.documentElement.classList.remove('guard-paused');"
                 "GuardScreen.update(%s); GuardScreen.show();" % json.dumps(spec))
             self._visible = True
+            prev_fg = int(_user32.GetForegroundWindow())
             self.window.show()
             self._pin()
+            self._restore_focus(prev_fg)
             # 等字体加载与首帧绘制（全屏尺寸下合成器更慢，给 2.5 秒）
             time.sleep(2.5)
             raw = self.window.evaluate_js(PROBE_JS)
@@ -350,10 +383,21 @@ class Host:
         if not self.hwnd:
             return
         vx, vy, vw, vh = self.bounds
-        # 定位并强制取消置顶（HWND_NOTOPMOST）：即使 pywebview 建窗时带了 topmost，
-        # 这里也把它降回普通层叠窗口，Alt+Tab / 任务栏都能正常越过它。
-        _user32.SetWindowPos(wt.HWND(self.hwnd), HWND_NOTOPMOST, vx, vy, vw, vh,
+        # 置顶只在配置显式开启时生效；默认降回普通层叠窗口，Alt+Tab / 任务栏都能越过它。
+        target = HWND_TOPMOST if self.on_top else HWND_NOTOPMOST
+        _user32.SetWindowPos(wt.HWND(self.hwnd), target, vx, vy, vw, vh,
                              SWP_SHOWWINDOW | SWP_NOACTIVATE)
+
+    def _restore_focus(self, prev_fg: int) -> None:
+        """测试阶段默认不置顶：弹层只显示、不抢焦点，把前台还给原来的窗口。"""
+        try:
+            from guard import winutil
+        except Exception:
+            return
+        if self.on_top:
+            winutil.force_foreground(self.hwnd)
+        elif prev_fg and prev_fg != self.hwnd:
+            winutil.force_foreground(prev_fg)
 
     def _flash(self) -> None:
         """任务栏/标题栏闪烁提醒，不抢焦点。"""
@@ -411,7 +455,14 @@ class Host:
         while True:
             name, cmd = self._cmds.get()
             if name is None:
-                break
+                # stdin 已关闭（父进程退出，或用重定向/管道直接跑诊断）。
+                # 不能在建窗中途就 destroy：WebView2 会以 E_ABORT 中止
+                # CreateCoreWebView2ControllerAsync，看起来像"初始化失败"。
+                # 探针模式由 _probe_worker 自己收尾；普通模式等就绪后再关。
+                if not self.probe:
+                    self._ready.wait(timeout=25)
+                    self._shutdown()
+                return
             if name in ("show", "update", "hide") and not self._ready.wait(timeout=20):
                 emit(event="error", message="页面尚未就绪")
                 continue
@@ -425,6 +476,9 @@ class Host:
         log(f"cmd={name} hwnd={self.hwnd} visible={self._visible}")
         if name == "show":
             spec = cmd.get("spec") or {}
+            title = str(spec.get("title") or "")
+            # 运行期证据（子进程侧）：证明注入前拿到的是正确码点，而不是被 stdin 解坏
+            log(f"overlay_title={title!r} path=web utf8_bytes={len(title.encode('utf-8'))}")
             # 只下发纯 ASCII 的 JSON（中文用 \\uXXXX 转义）：冻结后 pythonnet 把非 ASCII
             # 字符串转 .NET String 时会在 UTF-16 编码上踩到代理项，整段脚本直接失败。
             self.window.evaluate_js(
@@ -438,19 +492,15 @@ class Host:
                 raise RuntimeError(f"页面未应用首屏状态（title={actual!r}）")
             log("show: js done")
             self._visible = True
+            # pywebview 的 show() 会顺带激活窗口；先记住原来的前台，显示完再还回去。
+            prev_fg = int(_user32.GetForegroundWindow())
             # 必须走 pywebview 的 show()：直接 ShowWindow 会让 WebView2 认为窗口仍不可见，
             # 合成器不刷新，屏幕上就是一片黑。
             self.window.show()
             log("show: window.show done")
             time.sleep(0.15)
             self._pin()
-            if self.on_top:
-                try:
-                    from guard import winutil
-
-                    winutil.force_foreground(self.hwnd)
-                except Exception:
-                    pass
+            self._restore_focus(prev_fg)
             log("show: pinned(non-topmost)" + (" foreground" if self.on_top else ""))
             self._flash()
             emit(event="shown", hwnd=self.hwnd, rect=rect_of(self.hwnd),
@@ -458,6 +508,9 @@ class Host:
                  foreground=_user32.GetForegroundWindow() == self.hwnd, bounds=list(self.bounds))
         elif name == "update":
             spec = cmd.get("spec") or {}
+            title = str(spec.get("title") or "")
+            if title:
+                log(f"overlay_title={title!r} path=web utf8_bytes={len(title.encode('utf-8'))}")
             self.window.evaluate_js("GuardScreen.update(%s);" % json.dumps(spec))
             if spec.get("visible", True):
                 emit(event="shown", hwnd=self.hwnd, rect=rect_of(self.hwnd),
@@ -576,13 +629,16 @@ def main(argv=None) -> int:
     ap.add_argument("--bounds", default="0,0,1920,1080")
     # 自检探针：建窗后按真实字体渲染一段已知中文，回报字体/字形/DPI，然后自己退出。
     ap.add_argument("--probe", action="store_true")
+    # 置顶开关：默认关（0）；只有配置 overlay_topmost=true 时才由父进程传 1。
+    ap.add_argument("--topmost", type=int, default=None)
     args = ap.parse_args(argv)
     vx, vy, vw, vh = (int(x) for x in args.bounds.split(","))
     try:
         _user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     except Exception:
         pass
-    Host(Path(args.html), (vx, vy, vw, vh), probe=bool(args.probe)).start()
+    on_top = None if args.topmost is None else bool(int(args.topmost))
+    Host(Path(args.html), (vx, vy, vw, vh), probe=bool(args.probe), on_top=on_top).start()
     return 0
 
 

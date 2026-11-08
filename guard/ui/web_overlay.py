@@ -71,15 +71,22 @@ def _pythonw() -> str:
     return str(cand if cand.exists() else exe)
 
 
-def _host_command(html: Path, bounds: tuple[int, int, int, int]) -> list[str]:
-    """宿主进程启动命令：开发时 pythonw -m，冻结后复用同一个 exe 的 --web-host 入口。"""
+def _host_command(html: Path, bounds: tuple[int, int, int, int],
+                  on_top: bool = False) -> list[str]:
+    """宿主进程启动命令：开发时 pythonw -m，冻结后复用同一个 exe 的 --web-host 入口。
+
+    置顶与否由配置 `overlay_topmost` 决定（默认关）；不置顶时也不抢焦点，
+    提醒靠任务栏闪烁。能力保留，只是默认不启用。
+    """
     from ..paths import is_frozen
 
     bounds_arg = ",".join(str(int(x)) for x in bounds)
+    top_arg = ["--topmost", "1"] if on_top else []
     if is_frozen():
         return [str(Path(sys.executable).resolve()), "--web-host",
-                "--html", str(html), "--bounds", bounds_arg]
-    return [_pythonw(), "-m", "guard.ui.web_host", "--html", str(html), "--bounds", bounds_arg]
+                "--html", str(html), "--bounds", bounds_arg] + top_arg
+    return [_pythonw(), "-m", "guard.ui.web_host", "--html", str(html),
+            "--bounds", bounds_arg] + top_arg
 
 
 class WebOverlay:
@@ -88,12 +95,14 @@ class WebOverlay:
     def __init__(self, spec: dict | None = None, bounds: tuple[int, int, int, int] | None = None,
                  # 25s：到点时这一步在 Tk 主线程上，等太久界面会僵住；
                  # 正常情况下宿主已被预热（提前 45s），这里基本是秒回
-                 start_timeout: float = 25.0, env_extra: dict | None = None) -> None:
+                 start_timeout: float = 25.0, env_extra: dict | None = None,
+                 on_top: bool = False) -> None:
         from .. import winutil
 
         if bounds is None:
             bounds = winutil.virtual_screen()
         self.bounds = bounds
+        self.on_top = bool(on_top)
         self.html = resolve_html()
         self._events: "queue.Queue[dict]" = queue.Queue()
         self._info: dict = {}
@@ -108,7 +117,7 @@ class WebOverlay:
         if env_extra:
             env.update({str(k): str(v) for k, v in env_extra.items()})
         self.proc = subprocess.Popen(
-            _host_command(self.html, bounds),
+            _host_command(self.html, bounds, on_top=self.on_top),
             cwd=str(root), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", bufsize=1,
             creationflags=0x08000000,
@@ -196,6 +205,10 @@ class WebOverlay:
     def show(self, spec: dict) -> dict:
         payload = self._prepare(spec)
         payload["visible"] = True
+        title = str(payload.get("title") or "")
+        # 运行期证据：标题的码点原样落 guard.log（不含整段 HTML），出现乱码时一眼可辨
+        logging.getLogger("tabbit.overlay").info(
+            "overlay_title=%r path=web utf8_bytes=%d", title, len(title.encode("utf-8")))
         self._send({"cmd": "show", "spec": payload})
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
@@ -349,7 +362,8 @@ def create_web_overlay(cfg, spec: dict | None = None, on_fallback=None) -> objec
         return None
     try:
         bounds = winutil.overlay_bounds(getattr(cfg, "overlay_monitor", "all"))
-        return WebOverlay(spec or {}, bounds=bounds)
+        return WebOverlay(spec or {}, bounds=bounds,
+                          on_top=bool(getattr(cfg, "overlay_topmost", False)))
     except Exception as exc:
         report(f"webview2_start_failed: {exc}")
         return None
@@ -366,4 +380,5 @@ def create_overlay(root, scene_factory, on_action, cfg, spec: dict | None = None
         web = create_web_overlay(cfg, spec, on_fallback=on_fallback)
         if web is not None:
             return web
-    return FullscreenOverlay(root, scene_factory(), on_action, bounds=bounds)
+    return FullscreenOverlay(root, scene_factory(), on_action, bounds=bounds,
+                             on_top=bool(getattr(cfg, "overlay_topmost", False)))

@@ -31,8 +31,9 @@ def test_roundtrip_and_no_plaintext(gate: Path):
         assert FAKE.encode(enc) not in raw
     for marker in (b"salt_hex", b"hash_hex", b"pbkdf2", b'"v":'):
         assert marker not in raw
-    # 密文里不该有可读的长 ASCII 串
-    runs = sum(1 for i in range(len(raw) - 7) if all(32 <= b < 127 for b in raw[i:i + 8]))
+    # 密文里不该有可读的长 ASCII 串。DPAPI 随机密文偶尔会出现 8 字节可打印序列，
+    # 属于概率事件；按 12 字节判定（概率可忽略），避免这条安全测试自己抖动。
+    runs = sum(1 for i in range(len(raw) - 11) if all(32 <= b < 127 for b in raw[i:i + 12]))
     assert runs == 0
 
 
