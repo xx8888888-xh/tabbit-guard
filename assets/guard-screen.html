@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="cream" data-guard-version="1.0.0+77a3b843bca7">
+<html lang="zh-CN" data-theme="cream" data-guard-version="1.0.0+32f737ebb74a">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -1481,6 +1481,34 @@ html:not(.guard-js) .col > * {
   align-items: center;
   justify-content: space-between;
   margin-bottom: calc(2.4vmin * var(--scale));
+  padding-right: calc(5.6vmin * var(--scale));
+}
+
+/* 三问是模态：必须给一个看得见、点得着的关闭入口（×），点完回到下面的锁屏页。 */
+.quiz-close {
+  position: absolute;
+  top: calc(1.6vmin * var(--scale));
+  right: calc(1.6vmin * var(--scale));
+  width: calc(4.8vmin * var(--scale));
+  height: calc(4.8vmin * var(--scale));
+  padding: 0;
+  border: 0.1vmin solid var(--surface-border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: calc(2.3vmin * var(--scale));
+  line-height: 1;
+  cursor: pointer;
+  z-index: 2;
+}
+
+.quiz-close:hover {
+  border-color: var(--ink-soft);
+}
+
+.quiz-close:focus-visible {
+  outline: 0.2vmin solid var(--ink-soft);
+  outline-offset: 0.2vmin;
 }
 
 .quiz-step {
@@ -2055,13 +2083,14 @@ html[data-hc] :focus-visible {
 
     <p class="stats" id="stats">今天已打断 3 次 · 累计离开 42 分钟</p>
 
-    <button type="button" class="dismiss" id="dismissBtn" aria-label="关闭（等同于取消）">×</button>
+    <button type="button" class="dismiss" id="dismissBtn" aria-label="关闭（打断页会先确认是否退出）">×</button>
     <button type="button" class="dev-exit" id="devExit">开发者退出</button>
   </div>
 
   <div class="quiz" id="quiz" aria-hidden="true">
     <div class="quiz-scrim" aria-hidden="true"></div>
     <section class="quiz-card" id="quizCard" role="dialog" aria-modal="true" aria-labelledby="quizQuestion">
+      <button type="button" class="quiz-close" id="quizClose" aria-label="关闭，回到锁屏界面">×</button>
       <header class="quiz-head">
         <span class="quiz-step" id="quizStep">第 1 问 · 共 3 问</span>
         <span class="quiz-badge" aria-hidden="true">·</span>
@@ -2216,6 +2245,7 @@ window.__GUARD_DEMO_DEFAULT__ = false;
     quizNext: document.getElementById("quizNext"),
     dismissBtn: document.getElementById("dismissBtn"),
     devExit: document.getElementById("devExit"),
+    quizClose: document.getElementById("quizClose"),
     quizFinal: document.getElementById("quizFinal"),
     quizVerdict: document.getElementById("quizVerdict"),
     quizExtend: document.getElementById("quizExtend"),
@@ -2656,6 +2686,10 @@ window.__GUARD_DEMO_DEFAULT__ = false;
     el.quizNext.addEventListener("click", nextQuiz);
     el.quizExtend.addEventListener("click", onQuizExtend);
     el.quizReallyClose.addEventListener("click", onQuizReallyClose);
+    if (el.quizClose) {
+      // × = 收起三问，原样回到下面的锁屏页；不退出、不解除锁定、不展示内容。
+      el.quizClose.addEventListener("click", function () { dismissOverlay("x"); });
+    }
   }
 
   function onClose() {
@@ -3246,7 +3280,27 @@ window.__GUARD_DEMO_DEFAULT__ = false;
     });
 
     el.closeBtn.addEventListener("click", onClose);
-    if (el.dismissBtn) el.dismissBtn.addEventListener("click", function () { dismissOverlay("x"); });
+    if (el.dismissBtn) {
+      var lockDismissing = false;
+      el.dismissBtn.addEventListener("click", function () {
+        if (state.mode === "lock") {
+          // 禁看倒计时页：叉 = 收起这页，但**不是**退出，也不是结束禁看。
+          // 必须先在这页上把话说清楚（还剩多久、去哪找回），再收起：
+          // 否则用户会以为程序已经关掉，结果打开浏览器又被最小化。
+          if (lockDismissing) return;
+          lockDismissing = true;
+          var left = timerText || "";
+          showToast(left
+            ? "已收起这页，但禁止查看还在继续（还剩 " + left + "）。双击托盘图标可以再打开。"
+            : "已收起这页，但禁止查看还在继续。双击托盘图标可以再打开。");
+          window.setTimeout(function () { dismissOverlay("x"); }, 2400);
+          return;
+        }
+        // 打断页：叉 = 明确的“退出确认”（同“退出守门员”），先答三问；
+        // 三问里再点叉就回到这一页，不会出现“窗口凭空消失”。
+        onClose();
+      });
+    }
     if (el.devExit) {
       el.devExit.addEventListener("click", function () {
         emit("devExit", { mode: state.mode });

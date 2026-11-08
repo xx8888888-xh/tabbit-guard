@@ -107,6 +107,158 @@ def is_topmost(hwnd: int) -> bool:
         return False
 
 
+# --------------------------------------------------------------------------- #
+# 方案 A 判定：浏览器是否「独占全屏」（三项全中才置顶，不确定按不安全处理）
+# --------------------------------------------------------------------------- #
+def window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
+    try:
+        import win32gui
+
+        left, top, right, bottom = win32gui.GetWindowRect(int(hwnd))
+        return int(left), int(top), int(right), int(bottom)
+    except Exception:
+        return None
+
+
+def window_class(hwnd: int) -> str:
+    try:
+        import win32gui
+
+        return str(win32gui.GetClassName(int(hwnd)) or "")
+    except Exception:
+        return ""
+
+
+def z_order_index(hwnd: int) -> int:
+    """顶层窗口 z 序：0 = 最上层，数字越大越靠下；找不到返回 -1。"""
+    try:
+        import win32gui
+
+        order: list[int] = []
+
+        def _cb(h, _extra) -> bool:
+            order.append(int(h))
+            return True
+
+        win32gui.EnumWindows(_cb, None)
+        return order.index(int(hwnd))
+    except Exception:
+        return -1
+
+
+def _rect_covers(outer: tuple[int, int, int, int], inner: tuple[int, int, int, int],
+                 tol: int = 1) -> bool:
+    return (outer[0] <= inner[0] + tol and outer[1] <= inner[1] + tol
+            and outer[2] >= inner[2] - tol and outer[3] >= inner[3] - tol)
+
+
+def _rect_on_some_monitor(rect: tuple[int, int, int, int], mons: list[dict]) -> bool:
+    """任务栏自动隐藏时会滑到屏幕外：与任何一块屏都不相交 = 看不到。"""
+    for m in mons:
+        r = m["rect"]
+        if rect[2] > r[0] and rect[0] < r[2] and rect[3] > r[1] and rect[1] < r[3]:
+            return True
+    return False
+
+
+def taskbars() -> list[int]:
+    """所有任务栏窗口（主屏 + 副屏），用于「任务栏是否可见」判定。"""
+    try:
+        import win32gui
+    except Exception:
+        return []
+    found: list[int] = []
+
+    def _cb(hwnd, _extra) -> bool:
+        try:
+            if win32gui.GetClassName(hwnd) in ("Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+                found.append(int(hwnd))
+        except Exception:
+            pass
+        return True
+
+    try:
+        win32gui.EnumWindows(_cb, None)
+    except Exception:
+        return []
+    return found
+
+
+def exclusive_fullscreen_check(hwnd: int, window_classes: list[str] | None) -> dict:
+    """方案 A 的三项判定（纯只读，不动任何窗口）。
+
+    返回 {"ok": bool, "reason": str, "hwnd"/"class"/"rect"/"monitor"/"taskbar": 证据}。
+    只有在「矩形覆盖整屏 + 类名命中白名单 + 任务栏不可见」三项都确定成立时 ok=True；
+    任何一项取不到数据/判断不了，都按不安全处理（ok=False，不置顶）。
+    """
+    ev: dict = {"hwnd": int(hwnd or 0), "class": "", "rect": None, "monitor": None,
+                "taskbar": None}
+    if not hwnd or not window_alive(hwnd):
+        return {"ok": False, "reason": "no_window", **ev}
+
+    cls = window_class(hwnd)
+    ev["class"] = cls
+    if not cls or cls not in set(window_classes or []):
+        return {"ok": False, "reason": "class_mismatch", **ev}
+
+    rect = window_rect(hwnd)
+    if rect is None:
+        return {"ok": False, "reason": "rect_unreadable", **ev}
+    ev["rect"] = list(rect)
+
+    mons = monitors()
+    if not mons:
+        return {"ok": False, "reason": "monitor_unknown", **ev}
+    cx, cy = (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
+    mon = next((m for m in mons
+                if m["rect"][0] <= cx < m["rect"][2] and m["rect"][1] <= cy < m["rect"][3]), None)
+    if mon is None:
+        return {"ok": False, "reason": "monitor_unknown", **ev}
+    ev["monitor"] = list(mon["rect"])
+    if not _rect_covers(rect, tuple(mon["rect"])):
+        # 最大化窗口只铺到工作区（任务栏还露着），不算独占全屏
+        return {"ok": False, "reason": "rect_not_fullscreen", **ev}
+
+    bars = taskbars()
+    if not bars:
+        # 枚举不到任务栏（资源管理器异常等）→ 判断不了，按不安全处理
+        return {"ok": False, "reason": "taskbar_unknown", **ev}
+    z_win = z_order_index(hwnd)
+    bars_seen: list[dict] = []
+    for bar in bars:
+        try:
+            import win32gui
+
+            if not win32gui.IsWindowVisible(bar):
+                bars_seen.append({"hwnd": bar, "visible": False})
+                continue
+            brect = window_rect(bar)
+            if brect is None:
+                return {"ok": False, "reason": "taskbar_unknown", **ev}
+            if not _rect_on_some_monitor(brect, mons):
+                bars_seen.append({"hwnd": bar, "visible": False, "reason": "offscreen"})
+                continue
+            if not _rect_covers(rect, brect):
+                ev["taskbar"] = bars_seen + [{"hwnd": bar, "visible": True, "covered": False,
+                                              "rect": list(brect)}]
+                return {"ok": False, "reason": "taskbar_visible", **ev}
+            z_bar = z_order_index(bar)
+            if z_win < 0 or z_bar < 0:
+                return {"ok": False, "reason": "z_unknown", **ev}
+            if z_bar < z_win:
+                # 任务栏在窗口之上：仍然看得见
+                ev["taskbar"] = bars_seen + [{"hwnd": bar, "visible": True, "covered": True,
+                                              "rect": list(brect), "above": True}]
+                return {"ok": False, "reason": "taskbar_visible", **ev}
+            bars_seen.append({"hwnd": bar, "visible": False, "reason": "covered_by_window",
+                              "rect": list(brect)})
+        except Exception:
+            return {"ok": False, "reason": "taskbar_unknown", **ev}
+    ev["taskbar"] = bars_seen
+    ev["z_window"] = z_win
+    return {"ok": True, "reason": "exclusive_fullscreen", **ev}
+
+
 def flash_taskbar(hwnd: int, count: int = 3) -> None:
     """任务栏/标题栏闪烁提醒（FLASHW_ALL | FLASHW_TIMERNOFG），**不抢焦点**。
 
@@ -163,10 +315,18 @@ def window_alive(hwnd: int) -> bool:
         return False
 
 
+def is_minimized(hwnd: int) -> bool:
+    """窗口当前是否已经最小化（已经最小化就别再重复 minimize，避免看起来像“一直抢窗口”）。"""
+    try:
+        return bool(hwnd) and bool(ctypes.windll.user32.IsIconic(wintypes.HWND(int(hwnd))))
+    except Exception:
+        return False
+
+
 def minimize_window(hwnd: int) -> bool:
     """把窗口最小化到任务栏（SW_MINIMIZE），**不关闭进程、不销毁窗口**。
 
-    「我去学习」用它把浏览器推到后台：用户再点任务栏/Alt-Tab 打开时，
+    「我去学习」用它把浏览器推到后台：用户再点任务栏/Alt+Tab 打开时，
     前台判定会重新命中，宿主据此弹出禁看倒计时页。
     """
     try:
@@ -184,6 +344,20 @@ def restore_window(hwnd: int) -> bool:
         if not hwnd or not window_alive(hwnd):
             return False
         ctypes.windll.user32.ShowWindow(wintypes.HWND(int(hwnd)), 9)  # SW_RESTORE
+        return True
+    except Exception:
+        return False
+
+
+def hide_window(hwnd: int) -> bool:
+    """立刻把窗口从屏幕上撤掉（SW_HIDE）；跨进程可用，不销毁、不等待。
+
+    退出路径专用：点了“退出”界面必须马上消失，WebView2 的优雅收尾留给后台。
+    """
+    try:
+        if not hwnd or not window_alive(hwnd):
+            return False
+        ctypes.windll.user32.ShowWindow(wintypes.HWND(int(hwnd)), 0)  # SW_HIDE
         return True
     except Exception:
         return False

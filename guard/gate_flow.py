@@ -418,16 +418,6 @@ def run_entry(data_dir: Path, *, test_mode: bool = False, degrade: bool = False)
     if not alive:
         view = cooldown_view(store.load_state() or {}, clock.wall_now())
         reason_text = _REASON_TEXT.get(view["reason"], view["reason"] or "未知")
-        if view["needs_manual"]:
-            store.log("gate_quit_hold", reason=view["reason"], source="entry", mode="manual")
-            _info_dialog(
-                "守门员需要手动启动",
-                "上次是「开发者退出」，自动复活已被禁止，快捷方式这次不会拉起守门员，"
-                "浏览器也不会打开。\n\n"
-                "需要恢复请手动启动 Tabbit Guard（开始菜单或 TabbitGuard.exe）。\n"
-                "日志：%APPDATA%\\TabbitGuard\\logs\\guard.log",
-            )
-            return 3
         if view["active"]:
             resume = resume_text(view["until"])
             store.log("gate_quit_hold", reason=view["reason"], source="entry",

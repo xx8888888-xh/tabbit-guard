@@ -20,12 +20,55 @@ import io
 import json
 import os
 import queue
+import shutil
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
 
 import webview
+
+
+def profile_path() -> Path:
+    """WebView2 的 profile 固定放在 LOCALAPPDATA，不再让 pywebview 在 %TEMP% 里随机建。
+
+    旧实现（private_mode=True 又不给 storage_path）会让 pywebview 用
+    `tempfile.TemporaryDirectory().name` 拼路径，而临时对象用完立刻被丢弃 →
+    `%TEMP%\\tmpXXXX\\EBWebView` 永不回收。实测用户机器上累积了 397 个、约 4.67 GB。
+    """
+    base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    return base / "TabbitGuard" / "webview"
+
+
+def _sweep_legacy_profiles(limit: int = 80, max_seconds: float = 8.0) -> int:
+    """清掉旧版本留在 %TEMP% 里的 tmpXXXX\\EBWebView（历史垃圾）。
+
+    不误删别人正在用的 profile：先“改名”，Windows 对仍有打开句柄的目录改名会失败 →
+    跳过；改名成功说明没人占用，才删除。全程后台线程，限时限量。
+    """
+    temp = Path(tempfile.gettempdir())
+    now = time.time()
+    deadline = time.monotonic() + max_seconds
+    removed = 0
+    try:
+        for p in sorted(temp.glob("tmp*")):
+            if removed >= limit or time.monotonic() > deadline:
+                break
+            try:
+                if not (p / "EBWebView").is_dir():
+                    continue
+                if now - p.stat().st_mtime < 3600:
+                    continue
+                trash = p.with_name(f"{p.name}.trash-{int(now)}")
+                p.rename(trash)
+            except Exception:
+                continue
+            shutil.rmtree(trash, ignore_errors=True)
+            removed += 1
+    except Exception:
+        pass
+    return removed
 
 
 def _is_utf8(stream) -> bool:
@@ -80,7 +123,8 @@ INJECT = """
 (function(){
   if (window.__guardBridge) return 'already';
   window.__guardBridge = 1;
-  ['ready','show','hide','extend','close','timeup','theme','answers'].forEach(function(t){
+  ['ready','show','hide','extend','close','timeup','theme','answers',
+   'devExit','dismiss','quizCancel'].forEach(function(t){
     window.addEventListener('guard:'+t, function(e){
       try { window.pywebview.api.on_event(t, JSON.stringify(e.detail || {})); } catch (err) {}
     });
@@ -240,6 +284,10 @@ def is_topmost(hwnd: int) -> bool:
 class Bridge:
     def __init__(self) -> None:
         self.ready = threading.Event()
+        # 必须是私有名：pywebview 会递归遍历 js_api 的所有非下划线属性，
+        # 把宿主对象（连同 pywebview Window / WinForms form）也暴露成 API 的一环，
+        # 结果遍历到 native 控件树里疯狂报错、API 桥失效（自检探针因此拿不到事件）。
+        self._host = None
 
     def on_event(self, kind: str, payload: str) -> str:
         try:
@@ -256,6 +304,20 @@ class Bridge:
             emit(event="action", key="quit")
         elif kind == "timeup":
             emit(event="timeup")
+        elif kind in ("devExit", "dismiss", "quizCancel"):
+            # 这三个是主程序 _drain_overlay_actions 直接认的事件名；旧桥没接，
+            # 真点“开发者退出/叉”时页面只本地隐藏、主程序毫不知情（用户看到的就是卡住）。
+            # 开发者退出要“点下去立刻有反馈”：宿主自己先把窗口撤了，不等 Tk 主线程。
+            if kind == "devExit":
+                host = getattr(self, "_host", None)
+                if host is not None:
+                    try:
+                        host.hide_now()
+                    except Exception:
+                        pass
+            payload = dict(data) if isinstance(data, dict) else {}
+            payload.pop("type", None)
+            emit(event=kind, **payload)
         else:
             emit(event="page", kind=kind, detail=data)
         return "ok"
@@ -270,6 +332,7 @@ class Host:
         self.window = None
         self.hwnd = 0
         self.bridge = Bridge()
+        self.bridge._host = self
         self._ready = threading.Event()
         self._cmds: "queue.Queue" = queue.Queue()
         self._closing = False
@@ -279,8 +342,24 @@ class Host:
         # 测试阶段默认不置顶、不抢焦点。置顶能力只保留给配置 overlay_topmost
         # 经 `--topmost 1` 显式开启；不再认环境变量，避免测试机上被残留变量偷偷置顶。
         self.on_top = bool(on_top)
+        # 方案 A：独占全屏时只临时置顶，到点由 _pin 自动降级（不抢焦点）。
+        self._topmost_until = 0.0
 
     # ------------------------------------------------------------------ 生命周期
+    def hide_now(self) -> None:
+        """把覆盖层立刻从屏幕上撤掉（SW_HIDE）。
+
+        “开发者退出”点下去就该有反馈：这一步在宿主进程里直接做，不等主程序
+        Tk 主线程（它可能正被 500ms tick 或别的事占着）。真正的进程收尾仍由
+        主程序 finish_quit 负责。
+        """
+        try:
+            if self.hwnd:
+                _user32.ShowWindow(wt.HWND(int(self.hwnd)), SW_HIDE)
+                self._visible = False
+        except Exception:
+            pass
+
     def start(self) -> None:
         vx, vy, vw, vh = self.bounds
         url = self.html.as_uri()
@@ -298,8 +377,20 @@ class Host:
             pass
         threading.Thread(target=self._stdin_loop, daemon=True).start()
         threading.Thread(target=self._cmd_worker, daemon=True).start()
+        # 清历史 tmp profile：这是旧版本留下的、可能几个 GB 的垃圾，限时限量、后台做。
+        threading.Thread(target=_sweep_legacy_profiles, daemon=True).start()
+        # private_mode=False + 固定 storage_path：
+        #   1) 不再在 %TEMP% 里每次新建 tmpXXXX\EBWebView；
+        #   2) pywebview 在关窗时对 private_mode 的仓库做 shutil.rmtree（UI 线程里删几百 MB，
+        #      正是“退出卡一下”的一段），关掉 private_mode 就不再走这条销毁路径。
+        # 本界面是本地 file:// 页面、不联网，profile 复用没有隐私顾虑。
+        try:
+            profile_path().mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
         webview.start(self._after_start, gui="edgechromium", debug=False,
-                      private_mode=True, http_server=False)
+                      private_mode=False, storage_path=str(profile_path()),
+                      http_server=False)
 
     def _after_start(self) -> None:
         log("after_start: gui loop up")
@@ -377,14 +468,19 @@ class Host:
         emit(event="native_close_blocked")
         return False
 
+    def _want_top(self) -> bool:
+        """永久置顶开关，或方案 A 的临时置顶未到期。"""
+        return self.on_top or time.monotonic() < self._topmost_until
+
     def _pin(self) -> None:
         if not self.hwnd:
             self.hwnd = find_hwnd(self.title)
         if not self.hwnd:
             return
         vx, vy, vw, vh = self.bounds
-        # 置顶只在配置显式开启时生效；默认降回普通层叠窗口，Alt+Tab / 任务栏都能越过它。
-        target = HWND_TOPMOST if self.on_top else HWND_NOTOPMOST
+        # 置顶只在配置显式开启 / 独占全屏临时窗口内生效；其余时间降回普通层叠窗口，
+        # Alt+Tab / 任务栏都能越过它。
+        target = HWND_TOPMOST if self._want_top() else HWND_NOTOPMOST
         _user32.SetWindowPos(wt.HWND(self.hwnd), target, vx, vy, vw, vh,
                              SWP_SHOWWINDOW | SWP_NOACTIVATE)
 
@@ -516,6 +612,19 @@ class Host:
                 emit(event="shown", hwnd=self.hwnd, rect=rect_of(self.hwnd),
                      topmost=is_topmost(self.hwnd),
                      foreground=_user32.GetForegroundWindow() == self.hwnd, bounds=list(self.bounds))
+        elif name == "topmost":
+            # 方案 A：临时置顶 N 秒；到期后 _pin/_enforce_loop 自动降回 NOTOPMOST。
+            try:
+                sec = float(cmd.get("seconds", 0) or 0)
+            except Exception:
+                sec = 0.0
+            if sec <= 0:
+                emit(event="error", message="topmost 秒数非法")
+                return
+            self._topmost_until = time.monotonic() + sec
+            self._pin()
+            log(f"topmost: temp {sec:.1f}s hwnd={self.hwnd}")
+            emit(event="topmost", seconds=sec, topmost=is_topmost(self.hwnd), hwnd=self.hwnd)
         elif name == "hide":
             self._visible = False
             log("hide: js start")

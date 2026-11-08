@@ -49,9 +49,16 @@ class Tray:
         status_line = "自检：" + (report.get("summary") or "未运行")
         menu = Menu(
             MenuItem(status_line, None, enabled=False),
+            # 收起窗口后这里必须让用户一眼确认“程序没退出、还在拦”。
+            MenuItem("状态：仍在守护（后台计时/拦截）", None, enabled=False),
             Menu.SEPARATOR,
-            MenuItem("今日汇总（今天看了多久）", lambda: self.app.commands.put({"cmd": "summary"}),
+            # 恢复入口：点开右上角叉/误关提醒后，一眼能从托盘把“现在这条限制”拿回来。
+            # 双击托盘图标 = 这一项（pystray 的 default 动作）。
+            MenuItem("显示当前提醒页（还剩多久）",
+                     lambda: self.app.commands.put({"cmd": "show_overlay"}),
                      default=True),
+            MenuItem("今日汇总（今天看了多久）", lambda: self.app.commands.put({"cmd": "summary"}),
+                     enabled=lambda item: True),
             MenuItem("打开控制面板", lambda: self.app.commands.put({"cmd": "panel"}),
                      enabled=lambda item: True),
             MenuItem("立即打断一次", lambda: self.app.commands.put({"cmd": "interrupt"}),
@@ -61,7 +68,9 @@ class Tray:
             Menu.SEPARATOR,
             MenuItem("退出程序（需先回答 3 个问题）", lambda: self.app.commands.put({"cmd": "quit"}))
         )
-        self.icon = pystray.Icon("tabbit_guard", _tray_image(None, 32), "Tabbit Guard", menu)
+        self.icon = pystray.Icon(
+            "tabbit_guard", _tray_image(None, 32),
+            "Tabbit Guard · 仍在守护（双击看当前提醒）", menu)
         self._thread = threading.Thread(target=self.icon.run, name="tray", daemon=True)
         self._thread.start()
 
@@ -78,6 +87,21 @@ class Tray:
         if self.icon is not None:
             try:
                 self.icon.notify(message, title)
+            except Exception:
+                pass
+
+    def set_title(self, text: str) -> None:
+        """托盘悬停文字：禁看期间显示“仍在守护 + 还剩多久”，避免“以为已经退出了”。
+
+        主程序把非禁看期的标题复位成“Tabbit Guard”时也补上“仍在守护”：
+        窗口收起后托盘是用户唯一能确认程序没退出的地方，标题不能只说名字。
+        """
+        if self.icon is not None:
+            text = str(text)
+            if text.strip() == "Tabbit Guard":
+                text = "Tabbit Guard · 仍在守护（双击看当前提醒）"
+            try:
+                self.icon.title = text
             except Exception:
                 pass
 

@@ -289,8 +289,8 @@ def _apply_selfcheck_gate(report: dict, store, data_dir: Path) -> int | None:
 def _autostart_command() -> str:
     """登录时要执行的命令：冻结版直接用 exe 本体，源码版用 pythonw + run.py。
 
-    统一带 `--hidden --auto`：登录只起守门员常驻托盘（不弹密码窗、不抢浏览器），
-    且带上 `--auto` 才能被“开发者退出后禁止自动复活”拦住。
+    统一带 `--hidden --auto`：登录只起守门员常驻托盘（不弹密码窗、不抢浏览器）。
+    上一次退出原因（含开发者退出）只影响当次，**不会再拦住这里的自动拉起**。
     """
     if getattr(sys, "frozen", False):
         return f'"{Path(sys.executable)}" --hidden --auto'
@@ -445,16 +445,8 @@ def _run_gui(args) -> int:
         return 0
 
     store = Store(d)
-    if getattr(args, "auto", False):
-        from guard import clock
-        from guard.cooldown import auto_start_blocked, cooldown_view
-
-        snap = store.load_state() or {}
-        if auto_start_blocked(snap, clock.wall_now()):
-            store.log("auto_start_refused", reason=cooldown_view(snap, clock.wall_now())["reason"],
-                      source="autostart")
-            print("守门员被开发者退出，禁止自动复活；需要手动启动 Tabbit Guard。", flush=True)
-            return 0
+    # 开机自启/后台拉起：上一次怎么退出都只影响当次，这里永远照常拉起守门员，
+    # 不做“开发者退出后永久不许自动复活”的降级（那会把后续所有启动都掐死）。
     problems: list[str] = []
     cfg = load_config(store.config_path, problems)
     if problems:
@@ -533,7 +525,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data-dir", help="自定义数据目录（默认 %%APPDATA%%\\TabbitGuard）")
     parser.add_argument("--hidden", action="store_true", help="只驻留托盘，不打开面板")
     parser.add_argument("--auto", action="store_true",
-                        help="开机自启/后台拉起用：开发者退出后拒绝自动复活")
+                        help="开机自启/后台拉起用的标记（保留兼容；不再据此拒绝启动）")
     parser.add_argument("--launch-browser", action="store_true",
                         help="先出密码窗，验证通过才拉起浏览器（无参数时默认走这条）")
     parser.add_argument("--degrade", action="store_true",

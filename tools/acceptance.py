@@ -151,6 +151,7 @@ def run_round(idx: int, args) -> list[Row]:
         time_scale=scale,
         overlay_backend=args.backend,
         absent_end_sec=90,
+        overlay_topmost=bool(getattr(args, "topmost", False)),
     ).normalized()
     save_config(cfg, data_dir / "config.json")
 
@@ -236,10 +237,11 @@ def run_round(idx: int, args) -> list[Row]:
                 rect = win.get("rect") or []
                 if rect != expect:
                     raise StepFail(f"覆盖层没有覆盖整个虚拟桌面：实际 {rect} 期望 {expect}")
-                if not win.get("topmost"):
-                    raise StepFail("覆盖层不是置顶窗口")
-                if not win.get("foreground"):
-                    raise StepFail("覆盖层没有拿到前台焦点")
+                want_top = bool(getattr(args, "topmost", False))
+                if bool(win.get("topmost")) != want_top:
+                    raise StepFail(f"置顶状态与配置不符：topmost={win.get('topmost')} 期望 {want_top}")
+                if want_top and not win.get("foreground"):
+                    raise StepFail("置顶模式下覆盖层没有拿到前台焦点")
             else:
                 bounds = win.get("bounds") or []
                 if list(bounds[:2]) != [vx, vy] or list(bounds[2:]) != [vw, vh]:
@@ -512,7 +514,8 @@ def _scenario_env(name: str, args, *, monitor: str = "all") -> tuple[Path, float
     scale = float(args.interval) / (20 * 60.0)
     cfg = Config(interval_min=20.0, grace_min=5.0, time_scale=scale,
                  overlay_backend=args.backend, overlay_monitor=monitor,
-                 absent_end_sec=90).normalized()
+                 absent_end_sec=90,
+                 overlay_topmost=bool(getattr(args, "topmost", False))).normalized()
     save_config(cfg, data_dir / "config.json")
     return data_dir, float(args.interval), scale
 
@@ -696,13 +699,15 @@ def run_dpi(args) -> list[Row]:
     """场景 D：多显示器枚举 + 125%/150% 虚拟缩放下覆盖层尺寸（不靠人眼）。"""
     rows: list[Row] = []
 
-    def probe(scale: float) -> str:
+    def probe(scale: float, bounds: tuple[int, int, int, int] | None = None) -> str:
         from guard.ui.web_overlay import WebOverlay
 
-        bounds = virtual_screen()
+        bounds = bounds or virtual_screen()
         ov = WebOverlay(None, bounds=bounds, start_timeout=35,
                         env_extra={"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS":
                                    f"--force-device-scale-factor={scale}"})
+        title_rect: dict = {}
+        page: dict = {}
         try:
             m: dict = {}
             for _ in range(10):
@@ -710,6 +715,8 @@ def run_dpi(args) -> list[Row]:
                 m = ov.metrics()
                 if m and abs(float(m.get("dpr") or 0) - scale) <= 0.02:
                     break
+            title_rect = ov.element_rect("#title", timeout=6) or {}
+            page = ov.query_state(timeout=6) or {}
         finally:
             ov.close()
             ov.wait_exit(3.0)
@@ -719,24 +726,43 @@ def run_dpi(args) -> list[Row]:
         if list(m.get("rect") or []) != [vx, vy, vx + vw, vy + vh]:
             raise StepFail(f"物理窗口矩形不对：{m.get('rect')} vs {[vx, vy, vx + vw, vy + vh]}")
         if not m.get("covers_bounds"):
-            raise StepFail(f"窗口没有铺满虚拟桌面：{m}")
+            raise StepFail(f"窗口没有铺满给定区域：{m}")
         dpr = float(m.get("dpr") or 0)
         if abs(dpr - scale) > 0.02:
             raise StepFail(f"devicePixelRatio={dpr}，期望 {scale}（强制缩放未生效）")
         screen = m.get("screen") or {}
         sw, sh = int(screen.get("width") or 0), int(screen.get("height") or 0)
-        exp_w, exp_h = round(vw / scale), round(vh / scale)
-        if abs(sw - exp_w) > 2 or abs(sh - exp_h) > 2:
-            raise StepFail(f"CSS 屏幕 {sw}x{sh} != 物理 {vw}x{vh} / {scale} = {exp_w}x{exp_h}")
+        sx, sy, ssw, ssh = virtual_screen()  # 屏幕尺寸与窗口大小无关
+        exp_sw, exp_sh = round(ssw / scale), round(ssh / scale)
+        if abs(sw - exp_sw) > 2 or abs(sh - exp_sh) > 2:
+            raise StepFail(f"CSS 屏幕 {sw}x{sh} != 物理 {ssw}x{ssh} / {scale} = {exp_sw}x{exp_sh}")
         iw, ih = int(m.get("innerWidth") or 0), int(m.get("innerHeight") or 0)
+        exp_w, exp_h = round(vw / scale), round(vh / scale)
         # innerWidth 不含滚动条，允许最多 20 CSS px 的滚动条占位
         if not (exp_w - 20 <= iw <= exp_w + 2) or not (exp_h - 40 <= ih <= exp_h + 2):
-            raise StepFail(f"CSS 视口 {iw}x{ih} 与物理 {vw}x{vh} / {scale} = {exp_w}x{exp_h} 不符")
+            raise StepFail(f"CSS 视口 {iw}x{ih} 与窗口 {vw}x{vh} / {scale} = {exp_w}x{exp_h} 不符")
         eff = float(m.get("effective_scale") or 0)
         if abs(eff - scale) > 0.02:
             raise StepFail(f"物理/CSS 比例={eff}，期望 {scale}")
-        return (f"x{scale:g}：dpr={dpr}；CSS 屏幕 {sw}x{sh}（期望 {exp_w}x{exp_h}）；"
-                f"视口 {iw}x{ih}；物理 {vw}x{vh}，比例={eff}")
+        tr = title_rect or {}
+        title_text = str(page.get("title") or "")
+        if not title_text:
+            raise StepFail("页面 getState 没有返回标题（无法判定运行期标题是否正常）")
+        if any(ch in title_text for ch in "鍓丆涓娊\ufffd"):
+            raise StepFail(f"运行期标题出现 mojibake/替换字符：{title_text!r}")
+        if not any("\u4e00" <= ch <= "\u9fff" for ch in title_text):
+            raise StepFail(f"运行期标题不是中文：{title_text!r}")
+        box = f"{float(tr.get('w') or 0):.0f}x{float(tr.get('h') or 0):.0f}" if tr else "取不到"
+        if tr:
+            x0, y0 = float(tr.get("x") or 0), float(tr.get("y") or 0)
+            if x0 < -2 or y0 < -2 or x0 + float(tr.get("w") or 0) > iw + 2 \
+                    or y0 + float(tr.get("h") or 0) > ih + 2:
+                raise StepFail(f"标题盒越界（布局错位）：{tr} 视口 {iw}x{ih}")
+        # 换行判据：单行标题盒宽远小于视口；一旦折行，盒子会逼近容器宽度
+        wrapped = bool(tr) and float(tr.get("w") or 0) >= iw * 0.6
+        return (f"x{scale:g}：dpr={dpr}；窗口 {vw}x{vh}；CSS 屏幕 {sw}x{sh}（期望 {exp_sw}x{exp_sh}）；"
+                f"视口 {iw}x{ih}；比例={eff}；标题盒 {box}（{'换行' if wrapped else '单行'}）；"
+                f"标题={title_text!r}（{len(title_text.encode('utf-8'))} 字节 UTF-8，无 mojibake）")
 
     try:
         mons = monitors()
@@ -751,8 +777,15 @@ def run_dpi(args) -> list[Row]:
             return f"{len(mons)} 台：{names}；主屏有效区={work}"
 
         _step(rows, "D1. 枚举显示器与有效 DPI", mon)
-        _step(rows, "D2. 125% 虚拟缩放下尺寸正确", lambda: probe(1.25))
-        _step(rows, "D3. 150% 虚拟缩放下尺寸正确", lambda: probe(1.50))
+        _step(rows, "D2. 全屏 100% 缩放", lambda: probe(1.0))
+        _step(rows, "D2b. 窗口 100% 缩放（960x540）",
+              lambda: probe(1.0, (200, 120, 960, 540)))
+        _step(rows, "D3. 全屏 125% 缩放", lambda: probe(1.25))
+        _step(rows, "D4. 全屏 150% 缩放", lambda: probe(1.50))
+        _step(rows, "D5. 窗口 125% 缩放（960x540）",
+              lambda: probe(1.25, (200, 120, 960, 540)))
+        _step(rows, "D6. 窗口 150% 缩放（960x540）",
+              lambda: probe(1.50, (200, 120, 960, 540)))
     except StepFail:
         pass
     _print_table(rows, "场景 D：多屏 / DPI")
@@ -921,13 +954,41 @@ def run_fallbacks(args) -> list[Row]:
     html_missing = WORK / "missing-guard-screen.html"
     html_bad = WORK / "corrupt-guard-screen.html"
 
+    def gate_case(name: str, env_extra: dict, expect_key: str, *,
+                  corrupt: Path | None = None) -> str:
+        """致命自检项（html）必须：exit 3、写 selfcheck_failed + 标记、不建任何界面。"""
+        data_dir = launch(name, env_extra, corrupt=corrupt)
+        proc, log = _spawn(data_dir, run_date, env_extra)
+        try:
+            code = proc.wait(timeout=90)
+            if code != 3:
+                raise StepFail(f"自检闸门退出码应为 3，实际 {code}")
+            evts = Store(data_dir).read_events(run_date)
+            fails = [e for e in evts if e.get("type") == "selfcheck_failed"]
+            if not fails:
+                raise StepFail("缺少 selfcheck_failed 事件")
+            items = fails[-1].get("items") or []
+            if not any(str(it.get("key")) == expect_key for it in items):
+                raise StepFail(f"失败项里没有 {expect_key}：{items}")
+            marker = data_dir / "selfcheck_failed.json"
+            if not marker.exists():
+                raise StepFail("缺少可供入口层读取的 selfcheck_failed.json 标记")
+            if send_command(data_dir, {"cmd": "status"}, timeout=0.6):
+                raise StepFail("闸门失败后仍有控制通道在应答（说明界面/进程没被阻断）")
+            if (data_dir / "instance.json").exists():
+                raise StepFail("闸门失败后仍写了 instance.json（说明托盘/面板被建起来了）")
+            return (f"{expect_key} 阻断：exit={code}，selfcheck_failed 事件 + 标记齐全，无界面无 IPC")
+        finally:
+            _stop(proc)
+            log.close()
+
     def f1():
-        a = case("fallback-html-missing", {"TABBIT_GUARD_HTML": str(html_missing)}, "html_missing")
-        b = case("fallback-html-corrupt", {"TABBIT_GUARD_HTML": str(html_bad)}, "html_corrupt",
-                 corrupt=html_bad)
+        a = gate_case("fallback-html-missing", {"TABBIT_GUARD_HTML": str(html_missing)}, "html")
+        b = gate_case("fallback-html-corrupt", {"TABBIT_GUARD_HTML": str(html_bad)}, "html",
+                      corrupt=html_bad)
         return f"缺失：{a}；损坏：{b}"
 
-    _step(rows, "F1. 界面缺失/损坏 → 静态界面", f1)
+    _step(rows, "F1. 界面缺失/损坏 → 启动闸门阻断（exit 3）", f1)
     _step(rows, "F2. WebView2 Runtime 缺失 → 静态界面",
           lambda: case("fallback-no-webview2", {"TABBIT_GUARD_NO_WEBVIEW2": "1"}, "webview2_missing"))
     _step(rows, "F3. 配置非法 JSON → 不崩、默认值继续跑",
@@ -1039,6 +1100,25 @@ def run_fullscreen_competitor(args) -> list[Row]:
             zi_ov, zi_comp = _z_index(ov), _z_index(comp_hwnd)
             if zi_ov < 0 or zi_comp < 0:
                 raise StepFail(f"取不到 z 序：overlay={zi_ov} competitor={zi_comp}")
+            want_top = bool(getattr(args, "topmost", False))
+            if not want_top:
+                # 默认不置顶：这是设计取舍——独占全屏（topmost）窗口会把提醒层盖住。
+                # 这里如实记录遮挡事实，不替设计辩护；可感知性由人工/截图另判。
+                if win.get("topmost"):
+                    raise StepFail("默认配置下覆盖层不应带置顶标记")
+                if zi_ov < zi_comp:
+                    raise StepFail(f"非置顶覆盖层竟压过 topmost 全屏窗口（z 序异常）：overlay={zi_ov} comp={zi_comp}")
+                try:
+                    from capture_shots import grab_window
+
+                    shot = ROOT / "docs" / "fullscreen-overlay-covered.png"
+                    grab_window(comp_hwnd, shot)
+                    shot_note = f"截图 {shot.stat().st_size} 字节（拍到的是浏览器，不是提醒层）"
+                except Exception as exc:
+                    shot_note = f"截图失败：{exc}"
+                info["covered"] = True
+                return (f"默认非置顶：overlay_z={zi_ov} > competitor_z={zi_comp}，"
+                        f"提醒层被独占全屏窗口遮挡；{shot_note}")
             if zi_ov >= zi_comp:
                 raise StepFail(f"覆盖层没有压在模拟全屏窗口之上：overlay z={zi_ov} competitor z={zi_comp}")
             if not win.get("topmost"):
@@ -1075,6 +1155,16 @@ def run_fullscreen_competitor(args) -> list[Row]:
             cy = float(win_rect[1]) + (float(rect["y"]) + float(rect["h"]) / 2) * eff
             ov = int((st.get("app") or {}).get("overlay_window", {}).get("hwnd") or 0)
             hit = _hit_root(cx, cy)
+            want_top = bool(getattr(args, "topmost", False))
+            if not want_top:
+                if hit == ov:
+                    raise StepFail("非置顶层被全屏窗口遮挡时竟命中覆盖层（z 序异常）")
+                send_command(data_dir, {"cmd": "overlay_click", "key": "extend:2"})
+                st2 = _wait(data_dir, lambda s: s["today"]["extends"] >= 1 and s["app"]["overlay"] is False,
+                            timeout=8, desc="控制通道点击“2 分钟”按钮")
+                return (f"默认非置顶：坐标 ({cx:.0f},{cy:.0f}) 命中下层全屏窗口 {hit}，"
+                        f"提醒层按钮不可点（如实记录，不替设计辩护）；"
+                        f"控制通道延长仍生效 → extends={st2['today']['extends']}，phase={st2['machine']['phase']}")
             if hit != ov:
                 raise StepFail(f"坐标 ({cx:.0f},{cy:.0f}) 命中的不是覆盖层：hit={hit} overlay={ov}"
                                f"（下面的全屏窗口会抢走点击）")
@@ -1200,8 +1290,11 @@ def run_mixed_dpi(args) -> list[Row]:
             # innerWidth 会因此小 10–15；这里允许这点差异，物理宽/缩放仍是严格断言
             if inner and not (expect_inner - 16 <= float(inner) <= expect_inner + 2):
                 raise StepFail(f"CSS 视口与 150% 缩放不符：innerWidth={inner} 期望≈{expect_inner:.1f}")
-            if not win.get("topmost") or not win.get("foreground"):
+            want_top = bool(getattr(args, "topmost", False))
+            if want_top and (not win.get("topmost") or not win.get("foreground")):
                 raise StepFail("副屏覆盖层没有置顶/前台")
+            if not want_top and win.get("topmost"):
+                raise StepFail("默认配置下副屏覆盖层不应置顶")
             try:
                 from capture_shots import grab_window
 
@@ -1697,27 +1790,29 @@ def run_script_e2e(args) -> list[Row]:
         expect = [vx, vy, vx + vw, vy + vh]
         win: dict = {}
         ok = False
+        want_top = bool(getattr(args, "topmost", False))
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             st2 = _status(data_dir) or st
             win = st2["app"]["overlay_window"] or {}
-            if (list(win.get("rect") or []) == expect and win.get("topmost")
-                    and foreground_hwnd() == int(win.get("hwnd") or 0)):
+            fg_ok = foreground_hwnd() == int(win.get("hwnd") or 0) if want_top else True
+            if (list(win.get("rect") or []) == expect
+                    and bool(win.get("topmost")) == want_top and fg_ok):
                 st = st2
                 ok = True
                 break
             time.sleep(0.2)
         if not ok:
             raise StepFail(
-                f"覆盖层没有铺满/置顶/抢到前台：rect={win.get('rect')} 期望 {expect} "
-                f"topmost={win.get('topmost')} fg={foreground_hwnd()} hwnd={win.get('hwnd')}")
+                f"覆盖层没有铺满/置顶状态不符：rect={win.get('rect')} 期望 {expect} "
+                f"topmost={win.get('topmost')} 期望={want_top} fg={foreground_hwnd()} hwnd={win.get('hwnd')}")
         if st["today"]["interrupts"] != expect_count:
             raise StepFail(f"今日打断 {st['today']['interrupts']} 次，覆盖层已弹 {expect_count} 次（对不上）")
         hwnd = int(win.get("hwnd") or 0)
         info["hwnd"] = hwnd
         info["host_pid"] = st["app"].get("overlay_pid") or 0
-        return (f"overlay#{expect_count} rect={win.get('rect')} topmost=1 "
-                f"前台=覆盖层(hwnd={hwnd}) 今日打断={st['today']['interrupts']}")
+        return (f"overlay#{expect_count} rect={win.get('rect')} topmost={int(bool(win.get('topmost')))} "
+                f"前台={foreground_hwnd()} hwnd={hwnd} 今日打断={st['today']['interrupts']}")
 
     # ---------------------------------------------------------------- L1 启动
     def l1():
@@ -2646,6 +2741,8 @@ def main(argv=None) -> int:
     ap.add_argument("--verbose", action="store_true", help="打印日志路径")
     ap.add_argument("--only", default="", help="只跑指定场景（逗号分隔，如 G,H）；指定后不跑主流程轮次")
     ap.add_argument("--exe", default="", help="用分发目录里的 TabbitGuard.exe 验收（不传则用源码）")
+    ap.add_argument("--topmost", action="store_true",
+                    help="以置顶模式验收（交付默认不置顶；不传则断言 Topmost=False）")
     args = ap.parse_args(argv)
 
     if args.exe and not Path(args.exe).exists():

@@ -4,8 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from guard.cooldown import (ExitReason, classify_quiz_exit, cooldown_until,
-                            cooldown_view, no_auto_resurrect, quit_blob,
-                            state_blob)
+                            cooldown_view, quit_blob, state_blob)
 
 
 def ts(*args) -> float:
@@ -36,20 +35,19 @@ def test_temporary_cooldown_is_30_minutes():
                          quit_at + 1900)["active"] is False
 
 
-def test_developer_has_no_cooldown_and_never_auto_resurrects():
+def test_developer_has_no_cooldown_and_next_start_works_again():
+    """开发者退出只影响当次：没有冷却，下一次照常自动拉起（不做永久降级）。"""
     quit_at = ts(2026, 11, 8, 9, 0, 0)
     assert cooldown_until(ExitReason.DEV, quit_at) == 0.0
-    assert no_auto_resurrect(ExitReason.DEV) is True
     blob = quit_blob(ExitReason.DEV, quit_at)
-    assert blob["quit_at"] == 0.0 and blob["no_auto_resurrect"] is True
-    view = cooldown_view(blob, quit_at + 86400)     # 隔一天也不能自动复活
-    assert view["active"] is False and view["needs_manual"] is True
+    assert blob["quit_at"] == 0.0 and blob["quit_reason"] == "developer"
+    view = cooldown_view(blob, quit_at + 60)
+    assert view["active"] is False
 
 
 def test_quit_blob_for_other_reasons_allows_auto():
     for reason in (ExitReason.QUOTA, ExitReason.USER, ExitReason.TEMP):
         blob = quit_blob(reason, ts(2026, 11, 8, 9, 0, 0))
-        assert blob["no_auto_resurrect"] is False
         assert blob["quit_reason"] == reason.value
 
 
@@ -64,25 +62,14 @@ def test_classify_quiz_exit():
 def test_state_blob_keeps_quit_fields_on_every_tick():
     """抗覆盖：下一次 tick 用同一个 blob 构造函数，退出字段仍然在（不会被抹掉）。"""
     first = state_blob(ts(2026, 11, 8, 9, 0, 0), {"phase": "counting"},
-                        ts(2026, 11, 9, 0, 0, 0), "quota_exhausted", False)
+                       ts(2026, 11, 9, 0, 0, 0), "quota_exhausted")
     second = state_blob(ts(2026, 11, 8, 9, 0, 30), {"phase": "idle"},
-                        first["quit_at"], first["quit_reason"], first["no_auto_resurrect"])
+                        first["quit_at"], first["quit_reason"])
     assert second["quit_at"] == ts(2026, 11, 9, 0, 0, 0)
     assert second["quit_reason"] == "quota_exhausted"
-    assert second["no_auto_resurrect"] is False
     assert second["machine"] == {"phase": "idle"}
-
-
-def test_auto_start_blocked_only_for_developer():
-    from guard.cooldown import auto_start_blocked
-    dev = {"quit_at": 0, "quit_reason": "developer", "no_auto_resurrect": True}
-    assert auto_start_blocked(dev, ts(2026, 11, 8, 9, 0, 0)) is True
-    temp = {"quit_at": ts(2026, 11, 8, 9, 30, 0), "quit_reason": "temporary",
-            "no_auto_resurrect": False}
-    assert auto_start_blocked(temp, ts(2026, 11, 8, 9, 0, 0)) is False
-    assert auto_start_blocked({}, ts(2026, 11, 8, 9, 0, 0)) is False
 
 
 def test_cooldown_view_defaults_when_fields_missing():
     view = cooldown_view({}, ts(2026, 11, 8, 9, 0, 0))
-    assert view["active"] is False and view["needs_manual"] is False
+    assert view["active"] is False

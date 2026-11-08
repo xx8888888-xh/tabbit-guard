@@ -83,13 +83,73 @@ def test_topmost_is_config_gated_off_by_default(monkeypatch) -> None:
 
 
 def test_pin_never_hardcodes_topmost() -> None:
-    """禁止无条件置顶：`_pin` 必须按 self.on_top 选择 TOPMOST/NOTOPMOST。"""
+    """禁止无条件置顶：`_pin` 必须按 self._want_top() 选择 TOPMOST/NOTOPMOST。"""
     text = (ROOT / "guard" / "ui" / "web_host.py").read_text(encoding="utf-8")
-    assert "target = HWND_TOPMOST if self.on_top else HWND_NOTOPMOST" in text
+    assert "target = HWND_TOPMOST if self._want_top() else HWND_NOTOPMOST" in text
+    assert "def _want_top(self) -> bool:" in text
     for path in (ROOT / "guard").rglob("*.py"):
         if path.name == "web_host.py":
             continue
         assert "HWND_TOPMOST" not in path.read_text(encoding="utf-8", errors="replace"), path
+
+
+def test_fullscreen_topmost_is_off_by_default() -> None:
+    """方案 A 默认关闭：0 秒 = 完全不走临时置顶分支。"""
+    from guard.config import Config
+
+    assert Config().overlay_topmost_fullscreen_sec == 0.0
+    assert Config(overlay_topmost_fullscreen_sec=-5).normalized().overlay_topmost_fullscreen_sec == 0.0
+    assert Config(overlay_topmost_fullscreen_sec=10).normalized().overlay_topmost_fullscreen_sec == 10.0
+
+
+def test_page_dev_exit_dismiss_reach_main_app(monkeypatch) -> None:
+    """页面“开发者退出 / 叉 / 三问取消”必须真的传回主程序。
+
+    旧桥只接了 ready/show/hide/extend/close/timeup/theme/answers，真点“开发者退出”
+    时页面自己 hideLocal 了事，主程序毫不知情——用户看到的就是“点了没反应/卡住”。
+    """
+    from guard.ui import web_host
+
+    got: list[dict] = []
+    monkeypatch.setattr(web_host, "emit", lambda **kw: got.append(kw))
+    bridge = web_host.Bridge()
+
+    bridge.on_event("devExit", json.dumps({"mode": "interrupt"}))
+    assert got[-1].get("event") == "devExit", got[-1]
+    assert got[-1].get("mode") == "interrupt", got[-1]
+
+    bridge.on_event("dismiss", json.dumps({"reason": "x", "mode": "lock"}))
+    assert got[-1].get("event") == "dismiss", got[-1]
+    assert got[-1].get("reason") == "x", got[-1]
+
+    bridge.on_event("quizCancel", json.dumps({"reason": "x"}))
+    assert got[-1].get("event") == "quizCancel", got[-1]
+
+    for name in ("devExit", "dismiss", "quizCancel"):
+        assert f"'{name}'" in web_host.INJECT, f"宿主注入脚本没监听 guard:{name}"
+
+
+def test_quiz_modal_has_close_button() -> None:
+    """三问对话框必须有 ×：点它只收起三问、回到下面仍锁住的页面。"""
+    html = (ROOT / "assets" / "guard-screen.html").read_text(encoding="utf-8")
+    assert 'id="quizClose"' in html
+    assert 'aria-label="关闭，回到锁屏界面"' in html
+    assert 'dismissOverlay("x")' in html
+    assert ".quiz-close {" in html
+
+
+def test_top_right_close_asks_before_quitting() -> None:
+    """右上角 × 不能“窗口凭空消失、不知道还在不在跑”：
+    打断页走退出确认；禁看页先在这页上把“还在继续、还剩多久、去哪找回”说清楚，再收起。"""
+    html = (ROOT / "assets" / "guard-screen.html").read_text(encoding="utf-8")
+    assert 'el.dismissBtn.addEventListener("click", function () {' in html
+    assert 'if (state.mode === "lock")' in html
+    assert 'window.setTimeout(function () { dismissOverlay("x"); }, 2400)' in html
+    assert "禁止查看还在继续" in html            # 页内可见提示（不是只在系统通知里）
+    assert "双击托盘图标可以再打开" in html
+    assert 'onClose();' in html                  # 打断页：退出确认
+    # 旧行为“点一下就 emit dismiss 然后自己 hide”会让用户不知道程序还在跑
+    assert 'el.dismissBtn.addEventListener("click", function () { dismissOverlay' not in html
 
 
 def test_render_probe_judge_codes() -> None:
@@ -127,3 +187,21 @@ def test_render_probe_judge_codes() -> None:
     mis["iw"] = 900
     ok, code, _ = judge(mis, bounds)
     assert not ok and code == SC_VIEWPORT_MISMATCH
+
+
+def test_webview_profile_is_fixed_under_localappdata() -> None:
+    """WebView2 的 profile 必须固定复用，不能每次在 %TEMP% 里新建 tmpXXXX\\EBWebView。"""
+    import tempfile
+
+    from guard.ui import web_host
+
+    p = web_host.profile_path()
+    assert p.name == "webview" and p.parent.name == "TabbitGuard", p
+    temp = str(Path(tempfile.gettempdir()).resolve()).lower()
+    assert temp not in str(p).lower(), p
+
+    src = (ROOT / "guard" / "ui" / "web_host.py").read_text(encoding="utf-8")
+    assert "storage_path=str(profile_path())" in src
+    # private_mode=True 会在关窗时 rmtree 整个仓库（UI 线程里删几百 MB），也是退出卡顿的一段
+    assert "private_mode=False" in src
+

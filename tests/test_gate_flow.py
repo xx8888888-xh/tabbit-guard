@@ -240,8 +240,7 @@ def test_entry_degrade_still_requires_password(guard_env, tmp_path):
 # ---------------------------------------------------------------- 冷却分流
 def test_entry_temporary_cooldown_holds_without_launch(guard_env, tmp_path, monkeypatch):
     monkeypatch.setattr(gate_flow, "guard_health", lambda *a, **k: (False, "no_response"))
-    write_state(tmp_path, quit_at=time.time() + 1200, quit_reason="temporary",
-                no_auto_resurrect=False)
+    write_state(tmp_path, quit_at=time.time() + 1200, quit_reason="temporary")
     rc = gate_flow.run_entry(tmp_path)
     assert rc == 3
     assert guard_env["info"] == 1                # 必须明确提示，不许静默放行
@@ -249,21 +248,20 @@ def test_entry_temporary_cooldown_holds_without_launch(guard_env, tmp_path, monk
     assert any(e.get("type") == "gate_quit_hold" for e in events(tmp_path))
 
 
-def test_entry_developer_exit_never_auto_resurrects(guard_env, tmp_path, monkeypatch):
-    """开发者退出没有冷却：即使 quit_at=0，也永远不自动拉起，只能手动开启。"""
+def test_entry_developer_exit_still_autostarts_and_opens_browser(guard_env, tmp_path, monkeypatch):
+    """开发者退出只影响当次：下一次入口照常拉起守门员并打开浏览器，不能永久降级。"""
     monkeypatch.setattr(gate_flow, "guard_health", lambda *a, **k: (False, "no_response"))
-    write_state(tmp_path, quit_at=0, quit_reason="developer", no_auto_resurrect=True)
+    write_state(tmp_path, quit_at=0, quit_reason="developer")
     rc = gate_flow.run_entry(tmp_path)
-    assert rc == 3
-    assert guard_env["info"] == 1 and guard_env["ensure"] == 0 and guard_env["launch"] == 0
-    assert any(e.get("type") == "gate_quit_hold" and e.get("mode") == "manual"
-               for e in events(tmp_path))
+    assert rc == 0
+    assert guard_env["info"] == 0 and guard_env["ensure"] == 1
+    assert guard_env["launch"] + guard_env["minimize"] >= 1
+    assert not any(e.get("type") == "gate_quit_hold" for e in events(tmp_path))
 
 
 def test_entry_expired_cooldown_proceeds(guard_env, tmp_path, monkeypatch):
     monkeypatch.setattr(gate_flow, "guard_health", lambda *a, **k: (False, "no_response"))
-    write_state(tmp_path, quit_at=time.time() - 60, quit_reason="user_ended",
-                no_auto_resurrect=False)
+    write_state(tmp_path, quit_at=time.time() - 60, quit_reason="user_ended")
     rc = gate_flow.run_entry(tmp_path)
     assert rc == 0
     assert guard_env["ensure"] == 1 and guard_env["info"] == 0
@@ -271,7 +269,6 @@ def test_entry_expired_cooldown_proceeds(guard_env, tmp_path, monkeypatch):
 
 def test_entry_quota_cooldown_holds(guard_env, tmp_path, monkeypatch):
     monkeypatch.setattr(gate_flow, "guard_health", lambda *a, **k: (False, "no_response"))
-    write_state(tmp_path, quit_at=time.time() + 600, quit_reason="quota_exhausted",
-                no_auto_resurrect=False)
+    write_state(tmp_path, quit_at=time.time() + 600, quit_reason="quota_exhausted")
     rc = gate_flow.run_entry(tmp_path)
     assert rc == 3 and guard_env["ensure"] == 0

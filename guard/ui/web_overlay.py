@@ -237,6 +237,16 @@ class WebOverlay:
         if not self._closed:
             self._send({"cmd": "hide"})
 
+    def set_topmost_seconds(self, seconds: float) -> None:
+        """方案 A：让宿主把窗口临时置顶 seconds 秒，到期自动降级（不抢焦点）。"""
+        try:
+            sec = float(seconds)
+        except Exception:
+            return
+        if sec <= 0:
+            return
+        self._send({"cmd": "topmost", "seconds": sec})
+
     # ------------------------------------------------------------------ 交互
     def drain_actions(self) -> list[str]:
         keys: list[str] = []
@@ -299,6 +309,30 @@ class WebOverlay:
     @property
     def alive(self) -> bool:
         return not self._closed and self.proc.poll() is None
+
+    def hide_now(self) -> bool:
+        """退出路径：同步把宿主窗口从屏幕上撤掉（SW_HIDE，跨进程、不等待）。
+
+        WebView2 的优雅销毁要 1–2 秒，那段时间窗口还留在屏幕上、点不动，
+        用户看到的就是“卡死”。先撤窗口，再让后台去销毁/杀进程。
+        """
+        from .. import winutil
+
+        hwnd = 0
+        try:
+            hwnd = int((self._info or {}).get("hwnd") or 0)
+        except Exception:
+            hwnd = 0
+        return winutil.hide_window(hwnd) if hwnd else False
+
+    def kill_now(self) -> None:
+        """退出路径：不再等 WebView2 收尾，直接结束宿主进程（数据已落盘）。"""
+        self._closed = True
+        if self.proc.poll() is None:
+            try:
+                self.proc.kill()
+            except Exception:
+                pass
 
     def close(self) -> None:
         """立即返回（进程在后台收尾），避免阻塞 Tk 主循环造成计时漂移。"""

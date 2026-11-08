@@ -1,0 +1,3420 @@
+{
+  "when": "2026-11-08 15:20:55",
+  "cases": [
+    {
+      "name": "off_default_tk",
+      "ok": true,
+      "detail": "18 个采样点 topmost 全为 False",
+      "case": {
+        "name": "off_default_tk",
+        "backend": "tk",
+        "sec": null,
+        "fullscreen": true,
+        "fake_topmost": true,
+        "fake_bottom": false,
+        "fake": {
+          "hwnd": 2558228,
+          "class": "TabbitAcceptanceFake",
+          "rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "topmost": true,
+          "log_path": "C:\\Users\\xx\\AppData\\Local\\Temp\\tabbit_guard_topmost_acceptance\\fake-1794122286975.log"
+        },
+        "events": [],
+        "shots": {},
+        "log": "C:\\Users\\xx\\AppData\\Local\\Temp\\tabbit_guard_topmost_acceptance\\off_default_tk\\app.log"
+      },
+      "samples": [
+        {
+          "t": 0.02,
+          "ov_hwnd": 3605868,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 147,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 8062692
+        },
+        {
+          "t": 0.27,
+          "ov_hwnd": 3605868,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 147,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 8062692
+        },
+        {
+          "t": 0.52,
+          "ov_hwnd": 3605868,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 147,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 8062692
+        },
+        {
+          "t": 0.77,
+          "ov_hwnd": 3605868,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 147,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 8062692
+        },
+        {
+          "t": 1.02,
+          "ov_hwnd": 3605868,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 147,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 8062692
+        },
+        {
+          "t": 1.27,
+          "ov_hwnd": 3605868,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 147,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 8062692
+        },
+        {
+          "t": 1.53,
+          "ov_hwnd": 3605868,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 147,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 8062692
+        },
+        {
+          "t": 1.78,
+          "ov_hwnd": 3605868,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 147,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 8062692
+        },
+        {
+          "t": 2.03,
+          "ov_hwnd": 3605868,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 147,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 8062692
+        },
+        {
+          "t": 2.28,
+          "ov_hwnd": 3605868,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 147,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 8062692
+        },
+        {
+          "t": 2.53,
+          "ov_hwnd": 3605868,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 147,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 8062692
+        },
+        {
+          "t": 2.78,
+          "ov_hwnd": 3605868,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 147,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 8062692
+        },
+        {
+          "t": 3.03,
+          "ov_hwnd": 3605868,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 147,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 8062692
+        },
+        {
+          "t": 3.28,
+          "ov_hwnd": 3605868,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 147,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 8062692
+        },
+        {
+          "t": 3.53,
+          "ov_hwnd": 3605868,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 147,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 8062692
+        },
+        {
+          "t": 3.8,
+          "ov_hwnd": 3605868,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 147,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 8062692
+        },
+        {
+          "t": 4.05,
+          "ov_hwnd": 3605868,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 147,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 8062692
+        },
+        {
+          "t": 4.3,
+          "ov_hwnd": 3605868,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 147,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 8062692
+        }
+      ]
+    },
+    {
+      "name": "off_default_web",
+      "ok": false,
+      "detail": "Fail: 置顶替身窗口期间，打断层应始终在它下面",
+      "case": {
+        "name": "off_default_web",
+        "backend": "web",
+        "sec": null,
+        "fullscreen": true,
+        "fake_topmost": true,
+        "fake_bottom": false,
+        "fake": {
+          "hwnd": 20447506,
+          "class": "TabbitAcceptanceFake",
+          "rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "topmost": true,
+          "log_path": "C:\\Users\\xx\\AppData\\Local\\Temp\\tabbit_guard_topmost_acceptance\\fake-1794122306250.log"
+        },
+        "events": [],
+        "shots": {},
+        "log": "C:\\Users\\xx\\AppData\\Local\\Temp\\tabbit_guard_topmost_acceptance\\off_default_web\\app.log"
+      },
+      "samples": [
+        {
+          "t": 0.0,
+          "ov_hwnd": 461534,
+          "ov_topmost": false,
+          "ov_z": 46,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 14354884
+        },
+        {
+          "t": 0.25,
+          "ov_hwnd": 461534,
+          "ov_topmost": false,
+          "ov_z": 46,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 14354884
+        },
+        {
+          "t": 0.5,
+          "ov_hwnd": 461534,
+          "ov_topmost": false,
+          "ov_z": 38,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 14354884
+        },
+        {
+          "t": 0.76,
+          "ov_hwnd": 461534,
+          "ov_topmost": false,
+          "ov_z": 38,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 14354884
+        },
+        {
+          "t": 1.01,
+          "ov_hwnd": 461534,
+          "ov_topmost": false,
+          "ov_z": 38,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 14354884
+        },
+        {
+          "t": 1.26,
+          "ov_hwnd": 461534,
+          "ov_topmost": false,
+          "ov_z": 38,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 14354884
+        },
+        {
+          "t": 1.51,
+          "ov_hwnd": 461534,
+          "ov_topmost": false,
+          "ov_z": 38,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 14354884
+        },
+        {
+          "t": 1.76,
+          "ov_hwnd": 461534,
+          "ov_topmost": false,
+          "ov_z": 38,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 14354884
+        },
+        {
+          "t": 2.01,
+          "ov_hwnd": 461534,
+          "ov_topmost": false,
+          "ov_z": 38,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 14354884
+        },
+        {
+          "t": 2.26,
+          "ov_hwnd": 461534,
+          "ov_topmost": false,
+          "ov_z": 38,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 14354884
+        },
+        {
+          "t": 2.51,
+          "ov_hwnd": 461534,
+          "ov_topmost": false,
+          "ov_z": 38,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 14354884
+        },
+        {
+          "t": 2.78,
+          "ov_hwnd": 461534,
+          "ov_topmost": false,
+          "ov_z": 38,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 14354884
+        },
+        {
+          "t": 3.03,
+          "ov_hwnd": 461534,
+          "ov_topmost": false,
+          "ov_z": -1,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 158,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [],
+          "fg_hwnd": 14354884
+        },
+        {
+          "t": 3.28,
+          "ov_hwnd": 461534,
+          "ov_topmost": false,
+          "ov_z": -1,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 158,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [],
+          "fg_hwnd": 14354884
+        },
+        {
+          "t": 3.53,
+          "ov_hwnd": 461534,
+          "ov_topmost": false,
+          "ov_z": -1,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 158,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [],
+          "fg_hwnd": 14354884
+        },
+        {
+          "t": 3.8,
+          "ov_hwnd": 461534,
+          "ov_topmost": false,
+          "ov_z": -1,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 154,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [],
+          "fg_hwnd": 14354884
+        },
+        {
+          "t": 4.05,
+          "ov_hwnd": 461534,
+          "ov_topmost": false,
+          "ov_z": -1,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 154,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [],
+          "fg_hwnd": 14354884
+        },
+        {
+          "t": 4.3,
+          "ov_hwnd": 461534,
+          "ov_topmost": false,
+          "ov_z": -1,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 154,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [],
+          "fg_hwnd": 14354884
+        }
+      ]
+    },
+    {
+      "name": "on_fullscreen_web_10",
+      "ok": false,
+      "detail": "Fail: 置顶期间打断层应高于全屏替身窗口",
+      "case": {
+        "name": "on_fullscreen_web_10",
+        "backend": "web",
+        "sec": 10.0,
+        "fullscreen": true,
+        "fake_topmost": true,
+        "fake_bottom": false,
+        "fake": {
+          "hwnd": 13699078,
+          "class": "TabbitAcceptanceFake",
+          "rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "topmost": true,
+          "log_path": "C:\\Users\\xx\\AppData\\Local\\Temp\\tabbit_guard_topmost_acceptance\\fake-1794122336716.log"
+        },
+        "events": [
+          {
+            "ts": "2026-11-08T15:19:06+08:00",
+            "epoch": 1794122346.516034,
+            "date": "2026-11-08",
+            "type": "overlay_topmost_gate",
+            "ok": true,
+            "reason": "exclusive_fullscreen",
+            "hwnd": 13699078,
+            "cls": "TabbitAcceptanceFake",
+            "rect": [
+              0,
+              0,
+              1920,
+              1080
+            ],
+            "monitor": [
+              0,
+              0,
+              1920,
+              1080
+            ],
+            "taskbar": [
+              {
+                "hwnd": 65834,
+                "visible": false,
+                "reason": "covered_by_window",
+                "rect": [
+                  0,
+                  1050,
+                  1920,
+                  1080
+                ]
+              }
+            ]
+          },
+          {
+            "ts": "2026-11-08T15:19:06+08:00",
+            "epoch": 1794122346.517034,
+            "date": "2026-11-08",
+            "type": "overlay_topmost_temp",
+            "seconds": 10.0,
+            "hwnd": 13699078
+          }
+        ],
+        "shots": {
+          "1s": "topmost-on_fullscreen_web_10-t1s.png",
+          "11.5s": "topmost-on_fullscreen_web_10-t11.5s.png"
+        },
+        "log": "C:\\Users\\xx\\AppData\\Local\\Temp\\tabbit_guard_topmost_acceptance\\on_fullscreen_web_10\\app.log"
+      },
+      "samples": [
+        {
+          "t": 0.0,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 0.26,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 0.51,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 0.76,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 1.01,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 2.31,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 2.56,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 2.81,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 3.06,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 3.33,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 3.58,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 3.83,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 4.08,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 4.33,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 4.59,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 4.84,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 5.09,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 5.34,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 5.59,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 5.86,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 6.11,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 6.36,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 6.61,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 6.86,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 7.12,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 7.38,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 7.62,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 7.88,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 8.14,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 8.39,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 8.64,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 8.89,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 9.14,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 9.41,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 9.66,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 9.91,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 10.16,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 10.41,
+          "ov_hwnd": 1772126,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 10.67,
+          "ov_hwnd": 1772126,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 10.92,
+          "ov_hwnd": 1772126,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 11.17,
+          "ov_hwnd": 1772126,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 11.42,
+          "ov_hwnd": 1772126,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 11.67,
+          "ov_hwnd": 1772126,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 12.03,
+          "ov_hwnd": 1772126,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 162,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        },
+        {
+          "t": 12.28,
+          "ov_hwnd": 1772126,
+          "ov_topmost": false,
+          "ov_z": 38,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 4720458
+        }
+      ]
+    },
+    {
+      "name": "on_fullscreen_tk_3",
+      "ok": true,
+      "detail": "0.4–1.5s 置顶且压在全屏窗口之上；3s 内未提前降级；4.5s 后已降级并在其下（gate=exclusive_fullscreen，N=3s）",
+      "case": {
+        "name": "on_fullscreen_tk_3",
+        "backend": "tk",
+        "sec": 3.0,
+        "fullscreen": true,
+        "fake_topmost": true,
+        "fake_bottom": false,
+        "fake": {
+          "hwnd": 1444550,
+          "class": "TabbitAcceptanceFake",
+          "rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "topmost": true,
+          "log_path": "C:\\Users\\xx\\AppData\\Local\\Temp\\tabbit_guard_topmost_acceptance\\fake-1794122367173.log"
+        },
+        "events": [
+          {
+            "ts": "2026-11-08T15:19:33+08:00",
+            "epoch": 1794122373.8815267,
+            "date": "2026-11-08",
+            "type": "overlay_topmost_gate",
+            "ok": true,
+            "reason": "exclusive_fullscreen",
+            "hwnd": 1444550,
+            "cls": "TabbitAcceptanceFake",
+            "rect": [
+              0,
+              0,
+              1920,
+              1080
+            ],
+            "monitor": [
+              0,
+              0,
+              1920,
+              1080
+            ],
+            "taskbar": [
+              {
+                "hwnd": 65834,
+                "visible": false,
+                "reason": "covered_by_window",
+                "rect": [
+                  0,
+                  1050,
+                  1920,
+                  1080
+                ]
+              }
+            ]
+          },
+          {
+            "ts": "2026-11-08T15:19:33+08:00",
+            "epoch": 1794122373.8825388,
+            "date": "2026-11-08",
+            "type": "overlay_topmost_temp",
+            "seconds": 3.0,
+            "hwnd": 1444550
+          }
+        ],
+        "shots": {},
+        "log": "C:\\Users\\xx\\AppData\\Local\\Temp\\tabbit_guard_topmost_acceptance\\on_fullscreen_tk_3\\app.log"
+      },
+      "samples": [
+        {
+          "t": 0.0,
+          "ov_hwnd": 12191014,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 0.27,
+          "ov_hwnd": 12191014,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 0.52,
+          "ov_hwnd": 12191014,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 0.77,
+          "ov_hwnd": 12191014,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 1.02,
+          "ov_hwnd": 12191014,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 1.28,
+          "ov_hwnd": 12191014,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 1.53,
+          "ov_hwnd": 12191014,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 1.78,
+          "ov_hwnd": 12191014,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 2.03,
+          "ov_hwnd": 12191014,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 2.28,
+          "ov_hwnd": 12191014,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 2.53,
+          "ov_hwnd": 12191014,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 2.8,
+          "ov_hwnd": 12191014,
+          "ov_topmost": true,
+          "ov_z": 25,
+          "fake_z": 26,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 3.05,
+          "ov_hwnd": 12191014,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 3.3,
+          "ov_hwnd": 12191014,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 3.55,
+          "ov_hwnd": 12191014,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 3.8,
+          "ov_hwnd": 12191014,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 4.05,
+          "ov_hwnd": 12191014,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 4.31,
+          "ov_hwnd": 12191014,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 4.56,
+          "ov_hwnd": 12191014,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 4.81,
+          "ov_hwnd": 12191014,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 5.06,
+          "ov_hwnd": 12191014,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        },
+        {
+          "t": 5.31,
+          "ov_hwnd": 12191014,
+          "ov_topmost": false,
+          "ov_z": 37,
+          "fake_z": 25,
+          "bar_hwnd": 65834,
+          "bar_z": 163,
+          "fake_topmost": true,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 19990056
+        }
+      ]
+    },
+    {
+      "name": "on_window_tk",
+      "ok": true,
+      "detail": "20 个采样点 topmost 全为 False（gate=rect_not_fullscreen）",
+      "case": {
+        "name": "on_window_tk",
+        "backend": "tk",
+        "sec": 10.0,
+        "fullscreen": false,
+        "fake_topmost": false,
+        "fake_bottom": false,
+        "fake": {
+          "hwnd": 15272114,
+          "class": "TabbitAcceptanceFake",
+          "rect": [
+            80,
+            80,
+            800,
+            540
+          ],
+          "topmost": false,
+          "log_path": "C:\\Users\\xx\\AppData\\Local\\Temp\\tabbit_guard_topmost_acceptance\\fake-1794122387526.log"
+        },
+        "events": [
+          {
+            "ts": "2026-11-08T15:19:54+08:00",
+            "epoch": 1794122394.9478881,
+            "date": "2026-11-08",
+            "type": "overlay_topmost_gate",
+            "ok": false,
+            "reason": "rect_not_fullscreen",
+            "hwnd": 15272114,
+            "cls": "TabbitAcceptanceFake",
+            "rect": [
+              80,
+              80,
+              800,
+              540
+            ],
+            "monitor": [
+              0,
+              0,
+              1920,
+              1080
+            ],
+            "taskbar": null
+          }
+        ],
+        "shots": {},
+        "log": "C:\\Users\\xx\\AppData\\Local\\Temp\\tabbit_guard_topmost_acceptance\\on_window_tk\\app.log"
+      },
+      "samples": [
+        {
+          "t": 0.0,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 36,
+          "fake_z": 37,
+          "bar_hwnd": 65834,
+          "bar_z": 165,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 15272114
+        },
+        {
+          "t": 0.26,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 36,
+          "fake_z": 37,
+          "bar_hwnd": 65834,
+          "bar_z": 165,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 15272114
+        },
+        {
+          "t": 0.51,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 36,
+          "fake_z": 37,
+          "bar_hwnd": 65834,
+          "bar_z": 165,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 15272114
+        },
+        {
+          "t": 0.76,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 36,
+          "fake_z": 37,
+          "bar_hwnd": 65834,
+          "bar_z": 165,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 15272114
+        },
+        {
+          "t": 1.01,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 36,
+          "fake_z": 37,
+          "bar_hwnd": 65834,
+          "bar_z": 165,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 15272114
+        },
+        {
+          "t": 1.26,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 36,
+          "fake_z": 37,
+          "bar_hwnd": 65834,
+          "bar_z": 165,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 15272114
+        },
+        {
+          "t": 1.51,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 36,
+          "fake_z": 37,
+          "bar_hwnd": 65834,
+          "bar_z": 165,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 15272114
+        },
+        {
+          "t": 1.76,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 36,
+          "fake_z": 37,
+          "bar_hwnd": 65834,
+          "bar_z": 161,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 15272114
+        },
+        {
+          "t": 2.03,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 36,
+          "fake_z": 37,
+          "bar_hwnd": 65834,
+          "bar_z": 161,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 15272114
+        },
+        {
+          "t": 2.28,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 36,
+          "fake_z": 37,
+          "bar_hwnd": 65834,
+          "bar_z": 157,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 15272114
+        },
+        {
+          "t": 2.53,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 36,
+          "fake_z": 37,
+          "bar_hwnd": 65834,
+          "bar_z": 157,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 15272114
+        },
+        {
+          "t": 2.78,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 36,
+          "fake_z": 37,
+          "bar_hwnd": 65834,
+          "bar_z": 157,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 15272114
+        },
+        {
+          "t": 3.03,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 36,
+          "fake_z": 37,
+          "bar_hwnd": 65834,
+          "bar_z": 157,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 15272114
+        },
+        {
+          "t": 3.28,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 36,
+          "fake_z": 37,
+          "bar_hwnd": 65834,
+          "bar_z": 157,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 15272114
+        },
+        {
+          "t": 3.55,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 36,
+          "fake_z": 37,
+          "bar_hwnd": 65834,
+          "bar_z": 157,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 15272114
+        },
+        {
+          "t": 3.8,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 36,
+          "fake_z": 37,
+          "bar_hwnd": 65834,
+          "bar_z": 157,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 15272114
+        },
+        {
+          "t": 4.05,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 36,
+          "fake_z": 37,
+          "bar_hwnd": 65834,
+          "bar_z": 157,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 15272114
+        },
+        {
+          "t": 4.3,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 36,
+          "fake_z": 37,
+          "bar_hwnd": 65834,
+          "bar_z": 157,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 15272114
+        },
+        {
+          "t": 4.55,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 39,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 160,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 23070094
+        },
+        {
+          "t": 4.8,
+          "ov_hwnd": 13699258,
+          "ov_topmost": false,
+          "ov_z": 46,
+          "fake_z": 41,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 15272114
+        }
+      ]
+    },
+    {
+      "name": "on_window_web",
+      "ok": true,
+      "detail": "20 个采样点 topmost 全为 False（gate=rect_not_fullscreen）",
+      "case": {
+        "name": "on_window_web",
+        "backend": "web",
+        "sec": 10.0,
+        "fullscreen": false,
+        "fake_topmost": false,
+        "fake_bottom": false,
+        "fake": {
+          "hwnd": 1968724,
+          "class": "TabbitAcceptanceFake",
+          "rect": [
+            80,
+            80,
+            800,
+            540
+          ],
+          "topmost": false,
+          "log_path": "C:\\Users\\xx\\AppData\\Local\\Temp\\tabbit_guard_topmost_acceptance\\fake-1794122407983.log"
+        },
+        "events": [
+          {
+            "ts": "2026-11-08T15:20:18+08:00",
+            "epoch": 1794122418.2970626,
+            "date": "2026-11-08",
+            "type": "overlay_topmost_gate",
+            "ok": false,
+            "reason": "rect_not_fullscreen",
+            "hwnd": 1968724,
+            "cls": "TabbitAcceptanceFake",
+            "rect": [
+              80,
+              80,
+              800,
+              540
+            ],
+            "monitor": [
+              0,
+              0,
+              1920,
+              1080
+            ],
+            "taskbar": null
+          }
+        ],
+        "shots": {},
+        "log": "C:\\Users\\xx\\AppData\\Local\\Temp\\tabbit_guard_topmost_acceptance\\on_window_web\\app.log"
+      },
+      "samples": [
+        {
+          "t": 0.0,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        },
+        {
+          "t": 0.25,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        },
+        {
+          "t": 0.52,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        },
+        {
+          "t": 0.77,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        },
+        {
+          "t": 1.02,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        },
+        {
+          "t": 1.27,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        },
+        {
+          "t": 1.52,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        },
+        {
+          "t": 1.77,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        },
+        {
+          "t": 2.03,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        },
+        {
+          "t": 2.28,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        },
+        {
+          "t": 2.53,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        },
+        {
+          "t": 2.78,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        },
+        {
+          "t": 3.03,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        },
+        {
+          "t": 3.3,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        },
+        {
+          "t": 3.55,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        },
+        {
+          "t": 3.8,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        },
+        {
+          "t": 4.05,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        },
+        {
+          "t": 4.31,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        },
+        {
+          "t": 4.56,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        },
+        {
+          "t": 4.81,
+          "ov_hwnd": 2034334,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 40,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1968724
+        }
+      ]
+    },
+    {
+      "name": "on_taskbar_visible_web",
+      "ok": true,
+      "detail": "18 个采样点 topmost 全为 False（gate=taskbar_visible）",
+      "case": {
+        "name": "on_taskbar_visible_web",
+        "backend": "web",
+        "sec": 10.0,
+        "fullscreen": true,
+        "fake_topmost": false,
+        "fake_bottom": true,
+        "fake": {
+          "hwnd": 4720056,
+          "class": "TabbitAcceptanceFake",
+          "rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "topmost": false,
+          "log_path": "C:\\Users\\xx\\AppData\\Local\\Temp\\tabbit_guard_topmost_acceptance\\fake-1794122431470.log"
+        },
+        "events": [
+          {
+            "ts": "2026-11-08T15:20:43+08:00",
+            "epoch": 1794122443.039696,
+            "date": "2026-11-08",
+            "type": "overlay_topmost_gate",
+            "ok": false,
+            "reason": "taskbar_visible",
+            "hwnd": 4720056,
+            "cls": "TabbitAcceptanceFake",
+            "rect": [
+              0,
+              0,
+              1920,
+              1080
+            ],
+            "monitor": [
+              0,
+              0,
+              1920,
+              1080
+            ],
+            "taskbar": [
+              {
+                "hwnd": 65834,
+                "visible": true,
+                "covered": true,
+                "rect": [
+                  0,
+                  1050,
+                  1920,
+                  1080
+                ],
+                "above": true
+              }
+            ]
+          }
+        ],
+        "shots": {},
+        "log": "C:\\Users\\xx\\AppData\\Local\\Temp\\tabbit_guard_topmost_acceptance\\on_taskbar_visible_web\\app.log"
+      },
+      "samples": [
+        {
+          "t": 0.02,
+          "ov_hwnd": 14878376,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 180,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1312702
+        },
+        {
+          "t": 0.27,
+          "ov_hwnd": 14878376,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 180,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1312702
+        },
+        {
+          "t": 0.56,
+          "ov_hwnd": 14878376,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 180,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1312702
+        },
+        {
+          "t": 0.81,
+          "ov_hwnd": 14878376,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 180,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1312702
+        },
+        {
+          "t": 1.08,
+          "ov_hwnd": 14878376,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 180,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1312702
+        },
+        {
+          "t": 1.34,
+          "ov_hwnd": 14878376,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 180,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1312702
+        },
+        {
+          "t": 1.59,
+          "ov_hwnd": 14878376,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 180,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1312702
+        },
+        {
+          "t": 1.84,
+          "ov_hwnd": 14878376,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 180,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1312702
+        },
+        {
+          "t": 2.09,
+          "ov_hwnd": 14878376,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 180,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1312702
+        },
+        {
+          "t": 2.36,
+          "ov_hwnd": 14878376,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 180,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1312702
+        },
+        {
+          "t": 2.61,
+          "ov_hwnd": 14878376,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 180,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1312702
+        },
+        {
+          "t": 2.86,
+          "ov_hwnd": 14878376,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 180,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1312702
+        },
+        {
+          "t": 3.11,
+          "ov_hwnd": 14878376,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 180,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1312702
+        },
+        {
+          "t": 3.36,
+          "ov_hwnd": 14878376,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 180,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1312702
+        },
+        {
+          "t": 3.62,
+          "ov_hwnd": 14878376,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 180,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1312702
+        },
+        {
+          "t": 3.88,
+          "ov_hwnd": 14878376,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 180,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1312702
+        },
+        {
+          "t": 4.12,
+          "ov_hwnd": 14878376,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 180,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1312702
+        },
+        {
+          "t": 4.38,
+          "ov_hwnd": 14878376,
+          "ov_topmost": false,
+          "ov_z": 41,
+          "fake_z": 180,
+          "bar_hwnd": 65834,
+          "bar_z": 28,
+          "fake_topmost": false,
+          "fake_alive": true,
+          "fake_minimized": false,
+          "ov_rect": [
+            0,
+            0,
+            1920,
+            1080
+          ],
+          "fg_hwnd": 1312702
+        }
+      ]
+    }
+  ]
+}

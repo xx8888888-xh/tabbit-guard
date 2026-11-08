@@ -1,6 +1,7 @@
 # 构建产物（按要求不入库）
 dist/
 build/
+build_dist*.log
 
 # 虚拟环境
 .venv/
