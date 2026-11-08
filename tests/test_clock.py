@@ -50,9 +50,9 @@ def test_injection_moves_wall_not_monotonic():
 def test_machine_only_consumes_monotonic_time():
     """Machine.tick 的入参就是单调时钟，墙钟怎么跳都不会影响累计与打断。"""
     m = GuardMachine(MachineConfig(interval_sec=20.0), now=0.0)
-    for i in range(1, 21):
+    for i in range(1, 22):
         m.tick(float(i), True)
-    assert abs(m.watched - 20.0) < 0.01
+    assert abs(m.watched - 21.0) < 0.01
     assert m.phase == Phase.INTERRUPT
     assert m.interrupts == 1
 

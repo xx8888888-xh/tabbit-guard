@@ -10,7 +10,13 @@
    计时停止；即便进程仍在后台常驻。
 3. **多实例去重**：同一台机器开多个 Tabbit 实例/多窗口，`counts` 仍是布尔量，只算一份时间；
    `instances` 只作为探针展示（主进程数 = 父进程不在同一组内的进程数）。
-4. **最小化**：默认 `count_when_minimized=True`（继续计时），可配置为 False。
+4. **只算前台 + 活跃**：`count_when_unfocused=False` 时，浏览器不在前台不计；
+   `idle_sec > idle_max_sec`（默认 90 秒）视为人不在，也不计；但 `media_exempt=True`
+   （默认开）时，浏览器有音频在播（WASAPI 峰值 >0.005）仍算在看——否则看视频手不动
+   会被判空闲，结果看两小时视频永远不触发打断。最小化默认不计
+   （`count_when_minimized=False`）。这修的是“只看了 6 分钟却报 20 分钟”。
+5. **去抖**：调用方按 `focus_debounce_sec`（默认 1.0 秒，2 个 0.5s 采样）连续确认同一状态，
+   避免 Alt-Tab 抖动造成秒级碎片。
 """
 from __future__ import annotations
 
@@ -44,7 +50,7 @@ class WindowSample:
 class Presence:
     running: bool = False          # 预筛：同名进程是否存在（含子进程）
     has_window: bool = False       # 判据：是否有可见浏览器窗口
-    counts: bool = False           # 是否应该累计时间
+    counts: bool = False           # 是否应该累计时间（前台 + 活跃 + 未最小化）
     detected: bool = False         # 是否「正在使用」（= 有可见窗口）
     window_count: int = 0
     all_minimized: bool = False
@@ -53,6 +59,10 @@ class Presence:
     title: str = ""
     exe: str = ""
     reason: str = ""
+    foreground: bool = True        # 浏览器窗口是否在前台（未知时按“是”处理，避免误停）
+    idle_sec: float = 0.0          # 距最后一次键鼠输入的秒数
+    active: bool = True            # 用户是否在场（idle_sec ≤ idle_max_sec）
+    window_hwnd: int = 0           # 可用于最小化的浏览器窗口句柄
 
     @property
     def short(self) -> str:
@@ -67,6 +77,10 @@ def evaluate(
     processes: Iterable[ProcessSample],
     windows: Iterable[WindowSample],
     cfg: Config,
+    foreground_pid: int | None = None,
+    foreground_hwnd: int | None = None,
+    idle_sec: float | None = None,
+    media_playing: bool | None = None,
 ) -> Presence:
     names = {normalize_process_name(n) for n in cfg.process_names}
     procs = [p for p in processes if normalize_process_name(p.name) in names]
@@ -91,13 +105,36 @@ def evaluate(
     has_window = bool(wins)
     detected = has_window if cfg.require_window else True
     minimized = bool(wins) and all(w.minimized for w in wins)
-    counts = detected and (not minimized or cfg.count_when_minimized)
+
+    # 前台判定：未知（None）时按“在前台”处理，只有明确不是浏览器才停表
+    if foreground_pid is None:
+        foreground = True
+    else:
+        foreground = int(foreground_pid) in match_pids
+
+    idle = 0.0 if idle_sec is None else max(0.0, float(idle_sec))
+    media = bool(media_playing) if cfg.media_exempt else False
+    active = (idle <= float(cfg.idle_max_sec)) or media
+
+    focused_ok = True if cfg.count_when_unfocused else foreground
+    counts = detected and (not minimized or cfg.count_when_minimized) and focused_ok and active
+
+    fg_hwnd = int(foreground_hwnd or 0)
+    hwnd = 0
+    if fg_hwnd and any(w.hwnd == fg_hwnd for w in wins):
+        hwnd = fg_hwnd
+    elif wins:
+        hwnd = next((w.hwnd for w in wins if not w.minimized), wins[0].hwnd)
 
     sample = next((w for w in wins if not w.minimized), wins[0] if wins else None)
     if not has_window:
         reason = f"无可见窗口（进程常驻 {len(procs)} 个，其中子进程 {child_count} 个）"
     elif minimized:
         reason = "窗口已最小化"
+    elif not foreground:
+        reason = "浏览器不在前台"
+    elif not active:
+        reason = f"无输入 {int(idle)} 秒，按离开处理"
     else:
         reason = "正常"
     return Presence(
@@ -109,9 +146,13 @@ def evaluate(
         all_minimized=minimized,
         instances=instances,
         pids=tuple(sorted(match_pids)),
-        title=sample.title if sample else "",
+        title=(next((w.title for w in wins if w.hwnd == hwnd), "") or (sample.title if sample else "")),
         exe=exe,
         reason=reason,
+        foreground=foreground,
+        idle_sec=idle,
+        active=active,
+        window_hwnd=hwnd,
     )
 
 
@@ -217,7 +258,76 @@ def sample_windows() -> list[WindowSample]:
 
 
 def detect(cfg: Config) -> Presence:
-    return evaluate(sample_processes(), sample_windows(), cfg)
+    import win32gui
+    import win32process
+
+    procs = sample_processes()
+    wins = sample_windows()
+    names = {normalize_process_name(n) for n in cfg.process_names}
+    pids = {p.pid for p in procs if normalize_process_name(p.name) in names}
+
+    fg = int(win32gui.GetForegroundWindow() or 0)
+    try:
+        root = int(win32gui.GetAncestor(fg, 2)) or fg   # GA_ROOT：只看浏览器根窗口是否在前台
+    except Exception:
+        root = fg
+    try:
+        _, fg_pid = win32process.GetWindowThreadProcessId(root)
+    except Exception:
+        fg_pid = 0
+
+    idle = last_input_idle_sec()
+    # 媒体豁免：只在“已经判成空闲”时才去查音频，正常有输入时不额外开销
+    media = media_playing(pids) if (cfg.media_exempt and idle > cfg.idle_max_sec) else False
+    return evaluate(procs, wins, cfg, foreground_pid=fg_pid, foreground_hwnd=root,
+                    idle_sec=idle, media_playing=media)
+
+
+def media_playing(pids: set[int]) -> bool:
+    """浏览器进程是否有音频在播（WASAPI 峰值 > 阈值）。
+
+    pycaw 不是硬依赖：没装时返回 False，并在调用方（status）里标注 media_exempt_ready=False。
+    """
+    if not pids:
+        return False
+    try:
+        from pycaw.pycaw import AudioUtilities
+    except Exception:
+        return False
+    try:
+        for session in AudioUtilities.GetAllSessions():
+            proc = getattr(session, "Process", None)
+            if proc is None or getattr(proc, "pid", 0) not in pids:
+                continue
+            meter = session.AudioMeterInformation
+            if float(meter.GetPeakValue()) > 0.005:
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def media_exempt_ready() -> bool:
+    try:
+        import pycaw.pycaw  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+def last_input_idle_sec() -> float:
+    """距最后一次键鼠输入的秒数（GetLastInputInfo；不读注册表、无副作用）。"""
+    class _LASTINPUTINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wt.UINT), ("dwTime", wt.DWORD)]
+
+    info = _LASTINPUTINFO()
+    info.cbSize = ctypes.sizeof(_LASTINPUTINFO)
+    if not _user32.GetLastInputInfo(ctypes.byref(info)):
+        return 0.0
+    elapsed_ms = int(_kernel32.GetTickCount()) - int(info.dwTime)
+    if elapsed_ms < 0:
+        elapsed_ms += 2 ** 32
+    return elapsed_ms / 1000.0
 
 
 @dataclass
@@ -228,17 +338,25 @@ class FakePresenceSource:
     window_count: int = 1
     minimized: bool = False
     title: str = "TEDx Talks - YouTube - Tabbit"
+    foreground: bool = True
+    idle_sec: float = 0.0
+    media_playing: bool = False
     _cfg: Config = field(default_factory=Config)
 
     def poll(self) -> Presence:
         procs = [ProcessSample(pid=4242, name="Tabbit Browser.exe", exe=r"D:\software\Tabbit Browser\Application\Tabbit Browser.exe")]
         if self.present and self.window_count > 1:
             procs += [ProcessSample(pid=4242 + i, name="Tabbit Browser.exe", parent=4242) for i in range(1, self.window_count)]
+        wins = [WindowSample(hwnd=1, pid=4242, title=self.title, cls="Chrome_WidgetWin_1",
+                             visible=True, minimized=self.minimized)] * (self.window_count if self.present else 0)
         return evaluate(
             procs if self.present else [],
-            [WindowSample(hwnd=1, pid=4242, title=self.title, cls="Chrome_WidgetWin_1",
-                          visible=True, minimized=self.minimized)] * (self.window_count if self.present else 0),
+            wins,
             self._cfg,
+            foreground_pid=4242 if self.foreground else 0,
+            foreground_hwnd=1 if self.foreground else 0,
+            idle_sec=self.idle_sec,
+            media_playing=self.media_playing,
         )
 
 

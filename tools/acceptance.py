@@ -2489,16 +2489,51 @@ def run_password_gate(args) -> list[Row]:
         return (f"正确密码→进程出现到窗口 {t_win - t_proc:.1f}s（人为拖慢 3s）；"
                 f"5 秒后仍 {stats['count']} 进程 / {stats['windows']} 窗口；phase=counting")
 
-    def s_already_open():
-        before = _pg_stats(exe)
-        p = spawn()
-        code = _pg_wait_exit(p, 25)
-        assert code == 0, f"入口退出码 {code}"
-        after = _pg_stats(exe)
-        assert after["roots"] == before["roots"], f"只应置前，不应新增根进程：{before} -> {after}"
-        assert after["windows"] >= 1
-        assert not (data_dir / GATE_INSTANCE).exists(), "浏览器已开时不应再弹密码窗"
-        return f"只置前：根进程保持 {after['roots']} 个，未弹密码窗"
+    def s_already_open_guard_dead():
+        """缺陷二实测：浏览器已开 + 守门员已死 → 仍要密码；通过后拉起守门员并推窗口到后台。"""
+        _pg_kill(exe, data_dir)      # 先清干净：浏览器与守门员都 0
+        direct = None
+        try:
+            direct = subprocess.Popen([str(exe), "--lifetime", "600"], cwd=str(exe.parent),
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, close_fds=True,
+                                      creationflags=0x00000008 | 0x00000200 | 0x08000000)
+            _pg_wait_count(exe, 1, 25)
+            _pg_wait_windows(exe, 1, 20)
+            assert not _pg_quiet(exe, data_dir)[2], "前置条件不成立：守门员还活着"
+            before = _pg_stats(exe)
+
+            p = spawn()
+            _pg_wait_win(data_dir, "unlock", 30)      # 旧行为这里不会弹窗（只置前）
+            _pg_input(data_dir, 1, GATE_FAKE_PW)
+            _pg_submit(data_dir)
+            st = _wait(data_dir, lambda s: s["app"]["running"] and s["app"]["tick_age_ms"] < 5000,
+                       30, "守门员心跳 tick_age_ms<5000")
+            _pg_wait_windows(exe, 1, 15)
+            code = _pg_wait_exit(p, 25)
+            assert code == 0, f"入口退出码 {code}"
+            after = _pg_stats(exe)
+            assert after["roots"] == before["roots"], f"不应新增浏览器根进程：{before} -> {after}"
+            deadline = time.monotonic() + 20
+            st2 = None
+            while time.monotonic() < deadline:
+                try:
+                    st2 = _pg_call(data_dir, {"cmd": "status"}, tries=2)
+                except StepFail:
+                    st2 = None
+                if st2 and st2["presence"]["minimized"]:
+                    break
+                time.sleep(0.25)
+            if not (st2 and st2["presence"]["minimized"]):
+                raise StepFail(f"已有浏览器窗口最小化；最后 presence={json.dumps((st2 or {}).get('presence'), ensure_ascii=False)}")
+            assert _pg_guard_pid(data_dir) and _pid_alive(_pg_guard_pid(data_dir)), "守门员应已拉起"
+            return (f"已开(根进程 {before['roots']}) + 守门员已死 → 密码窗出现；"
+                    f"密码通过后守门员 tick_age_ms={st['app']['tick_age_ms']}；"
+                    f"浏览器窗口 minimized={st2['presence']['minimized']}（未新增、未关闭）")
+        finally:
+            if direct is not None:
+                _stop(direct)
+            _pg_kill(exe, data_dir)
 
     def s_idle_timeout():
         _pg_kill(exe, data_dir)
@@ -2589,7 +2624,7 @@ def run_password_gate(args) -> list[Row]:
         _step(rows, "N5 连错 5 次：冷却 30s，0 进程", s_wrong_five)
         _step(rows, "N6 冷却中取消：0 进程，5 秒后仍 0", s_cooldown_cancel)
         _step(rows, "N7 正确密码 + 慢启动 3s：不误杀", s_slow_start)
-        _step(rows, "N8 已开时再点入口：只置前不问", s_already_open)
+        _step(rows, "N8 已开+守门员已死：仍验密码、拉守门员、窗口推后台", s_already_open_guard_dead)
         _step(rows, "N9 空闲超时：自动取消，0 进程", s_idle_timeout)
         _step(rows, "N10 取消：0 进程，5 秒后仍 0", s_cancel)
         _step(rows, "N11 Shift 降级：验密码，守门员 0", s_degrade)

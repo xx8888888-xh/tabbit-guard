@@ -1,4 +1,4 @@
-"""状态机单测：20 分钟、5 分钟应急、延长 1-5 分钟、暂停/恢复、崩溃重启、时间缩放。"""
+"""状态机单测：滑动 60 分钟窗口 >20 分钟、5 分钟禁看、续期预算、暂停/恢复、崩溃重启、时间缩放。"""
 from __future__ import annotations
 
 import pytest
@@ -7,8 +7,12 @@ from guard.config import Config
 from guard.machine import GuardMachine, MachineConfig, Phase, TickResult
 
 
-def make(interval=1200.0, absent=90.0, now=0.0):
-    return GuardMachine(MachineConfig(interval_sec=interval, absent_end_sec=absent), now=now)
+def make(interval=1200.0, absent=90.0, now=0.0, window=3600.0, lock=300.0, cap=300.0):
+    return GuardMachine(
+        MachineConfig(interval_sec=interval, absent_end_sec=absent, window_sec=window,
+                      lock_sec=lock, cycle_cap_sec=cap),
+        now=now,
+    )
 
 
 def run_seconds(m, seconds, present=True, blocked=False, step=1.0):
@@ -38,25 +42,86 @@ def test_session_starts_when_browser_present():
     assert m.phase == Phase.COUNTING and m.session_active
 
 
-def test_interrupt_at_20_minutes():
+def test_interrupt_only_after_window_sum_exceeds_20_minutes():
+    """严格大于 1200 秒：整 1200 秒不打断，1201 秒才打断。"""
     m = make()
     m.tick(0.0, True)
     res = run_seconds(m, 1200, step=2.0)
+    assert "interrupt" not in res.events
+    assert m.phase == Phase.COUNTING
+    res = run_seconds(m, 2, step=2.0)
     assert "interrupt" in res.events
     assert m.phase == Phase.INTERRUPT
     assert m.interrupts == 1
-    assert 1199 <= m.session_watched <= 1201
+
+
+def test_six_minutes_never_reported_as_twenty():
+    """只真的看了 6 分钟：窗口账本 6 分钟，不打断、不记账成 20 分钟。"""
+    m = make()
+    m.tick(0.0, True)
+    run_seconds(m, 360)
+    assert m.session_watched == pytest.approx(360, abs=1)
+    assert m.window_watched() == pytest.approx(360, abs=1)
+    assert m.interrupts == 0 and m.phase == Phase.COUNTING
+    # 走开 20 分钟（浏览器不在前台，不计时）再回来：6 分钟仍在 60 分钟窗口内，
+    # 但没有任何“补记”，打断倒计时仍是“还差 14 分钟”。
+    run_seconds(m, 1200, present=False)
+    assert m.session_active is False
+    m.tick(m._now + 1, True)
+    assert m.window_watched() == pytest.approx(360, abs=1)
+    assert m.interrupts == 0
+    assert m.next_interrupt_in() == pytest.approx(840, abs=2)
+
+
+def test_two_hours_with_only_twenty_minutes_watching_does_not_interrupt():
+    """两小时里累计看了 20 分钟（拆成两段）→ 任意 60 分钟窗口都不超过 1200 秒。"""
+    m = make()
+    m.tick(0.0, True)
+    run_seconds(m, 600)
+    run_seconds(m, 3000, present=False)   # 第一段被滑出窗口
+    m.tick(m._now + 1, True)
+    run_seconds(m, 600)
+    assert m.interrupts == 0
+    assert m.phase == Phase.COUNTING
+    assert m.window_watched() <= 1200 + 1
+
+
+def test_short_absence_keeps_accumulating_in_same_window():
+    """切走 60 秒（会话未结束）：两段合成 60 分钟窗口内的累计。"""
+    m = make()
+    m.tick(0.0, True)
+    run_seconds(m, 700)
+    run_seconds(m, 60, present=False)
+    m.tick(m._now + 1, True)
+    res = run_seconds(m, 501)
+    assert "interrupt" in res.events
+    assert m.interrupts == 1
+    assert m.phase == Phase.INTERRUPT
+    # 自然打断清空账本：下一个 20 分钟从 0 起算
+    assert m.window_watched() == pytest.approx(0, abs=1)
+
+
+def test_window_entries_age_out_after_sixty_minutes():
+    """滑出 60 分钟窗口的旧账不再参与判定。"""
+    m = make()
+    m.tick(0.0, True)
+    run_seconds(m, 1000)
+    run_seconds(m, 3700, present=False)  # 旧账被窗口剔除（会话结束后账本仍保留）
+    m.tick(m._now + 1, True)
+    assert m.window_watched() == pytest.approx(0, abs=1)
+    run_seconds(m, 1100)
+    assert m.interrupts == 0
 
 
 def test_no_accumulation_while_interrupted():
     m = make()
     m.tick(0, True)
-    run_seconds(m, 1200)
+    run_seconds(m, 1202)
     before = m.session_watched
     res = run_seconds(m, 600, blocked=True)
     assert res.watched_delta == 0
     assert m.session_watched == before
-    assert m.interrupts == 1  # 不会重复打断
+    assert m.interrupts == 1
 
 
 def test_extend_requires_interrupt_state():
@@ -70,25 +135,41 @@ def test_extend_requires_interrupt_state():
 def test_extend_one_to_five_minutes(minutes):
     m = make()
     m.tick(0, True)
-    run_seconds(m, 1200)
+    run_seconds(m, 1202)
     sec = m.resolve_extend(minutes)
     assert sec == minutes * 60
     assert m.phase == Phase.EXTEND
     assert m.watched == 0.0
     assert m.extends == 1
-    # 延长到期 -> 再次打断
     res = run_seconds(m, sec + 1)
     assert "interrupt" in res.events
     assert m.interrupts == 2
     assert m.phase == Phase.INTERRUPT
 
 
+def test_cycle_budget_caps_at_five_minutes():
+    """每 20 分钟最多续 5 分钟：先续 3 分钟，再想续 3 分钟只能给 2 分钟，用完即 EXHAUSTED。"""
+    m = make()
+    m.tick(0, True)
+    run_seconds(m, 1202)
+    assert m.resolve_extend(3) == pytest.approx(180)
+    assert m.cycle_used == pytest.approx(180)
+    # 3 分钟到点，再次打断（非自然打断不清账本，但续期额度已经只剩 120 秒）
+    run_seconds(m, 181)
+    assert m.state_code() == "EXHAUSTED" or m.remaining_cycle_allowance() == pytest.approx(120)
+    assert m.resolve_extend(3) == pytest.approx(120)
+    run_seconds(m, 121)
+    assert m.remaining_cycle_allowance() == pytest.approx(0)
+    assert m.resolve_extend(1) == 0
+    assert m.state_code() == "EXHAUSTED"
+
+
 def test_extend_clock_only_runs_while_watching():
     m = make()
     m.tick(0, True)
-    run_seconds(m, 1200)
+    run_seconds(m, 1202)
     m.resolve_extend(3)
-    run_seconds(m, 60, present=False)  # 浏览器不在时不倒计时
+    run_seconds(m, 60, present=False)
     assert m.extra_left == pytest.approx(180, abs=0.5)
 
 
@@ -96,36 +177,88 @@ def test_skip_until_does_not_charge_the_stall_before_extend():
     """关界面卡了 2 秒：这 2 秒不该从刚授予的 5 分钟里扣掉。"""
     m = make()
     m.tick(0, True)
-    run_seconds(m, 1200)
+    run_seconds(m, 1202)
     assert m.phase == Phase.INTERRUPT
-    # 界面挡着，主线程卡了 2 秒后才把点击送达并关掉界面
-    m.skip_until(1202.0)
+    m.skip_until(m._now + 2)
     m.resolve_extend(5)
-    m.tick(1202.0, True)
+    m.tick(m._now, True)
     assert m.extra_left == pytest.approx(300, abs=0.5)
     run_seconds(m, 60)
     assert m.extra_left == pytest.approx(240, abs=0.6)
 
 
-def test_study_resets_cycle():
+def test_study_locks_browser_for_five_minutes():
+    """「我去学习」→ 5 分钟禁看：这段时间前台/活跃也不计时，倒计时走真实时间。"""
     m = make()
     m.tick(0, True)
-    run_seconds(m, 1200)
+    run_seconds(m, 1202)
     m.resolve_study()
-    assert m.phase == Phase.COUNTING
-    assert m.watched == 0.0
-    # 再从 0 起算 20 分钟
-    run_seconds(m, 1199)
-    assert m.interrupts == 1
+    assert m.phase == Phase.LOCKED
+    assert m.lock_left == pytest.approx(300, abs=0.5)
+    assert m.window_watched() == 0  # 真休息一次，账本与续期预算一起归零
+    assert m.cycle_used == 0
+    res = run_seconds(m, 299)
+    assert res.watched_delta == 0
+    assert m.lock_left == pytest.approx(1, abs=1)
+    assert m.phase == Phase.LOCKED
     res = run_seconds(m, 2)
-    assert "interrupt" in res.events and m.interrupts == 2
+    assert "lock_end" in res.events
+    assert m.phase == Phase.COUNTING
+    # 解锁后重新计时，且从 0 起算
+    res = run_seconds(m, 10)
+    assert res.watched_delta == pytest.approx(10, abs=1)
+    assert m.interrupts == 1
+
+
+def test_lock_survives_browser_shutdown_and_reopen():
+    """锁定期内浏览器被关掉再打开，不能因此跳过剩余禁看时间。"""
+    m = make()
+    m.tick(0, True)
+    run_seconds(m, 1202)
+    m.resolve_study()
+    run_seconds(m, 100, present=False)   # 会话结束，但锁定期不提前结束
+    assert m.phase == Phase.LOCKED
+    assert m.session_active is False
+    m.tick(m._now + 1, True)             # 重新打开
+    assert m.phase == Phase.LOCKED and m.session_active is True
+    res = run_seconds(m, 5)
+    assert res.watched_delta == 0
+    res = run_seconds(m, 200)
+    assert "lock_end" in res.events
+
+
+def test_renew_from_lock_respects_budget_and_counts():
+    m = make()
+    m.tick(0, True)
+    run_seconds(m, 1202)
+    m.resolve_study()
+    assert m.renew_from_lock(2) == pytest.approx(120)
+    assert m.phase == Phase.EXTEND
+    assert m.cycle_used == pytest.approx(120)
+    assert m.renewals == 1
+    # 延长用完 → 再次打断；剩余额度 180 秒，只能再续 3 分钟
+    run_seconds(m, 121)
+    assert m.state_code() == "BREAK"
+    assert m.resolve_extend(5) == pytest.approx(180)
+    run_seconds(m, 181)
+    assert m.resolve_extend(1) == 0
+    assert m.state_code() == "EXHAUSTED"
+
+
+def test_renew_rejected_when_not_locked():
+    m = make()
+    m.tick(0, True)
+    run_seconds(m, 100)
+    with pytest.raises(ValueError):
+        m.renew_from_lock(5)
+    assert m.renewals == 0
 
 
 def test_short_absence_pauses_but_keeps_session():
     m = make()
     m.tick(0, True)
     run_seconds(m, 600)
-    run_seconds(m, 30, present=False)  # 短暂切走
+    run_seconds(m, 30, present=False)
     assert m.phase == Phase.ABSENT
     assert m.session_active is True
     assert m.watched == pytest.approx(600, abs=1)
@@ -148,19 +281,17 @@ def test_crash_restart_within_grace_is_same_session():
     m = make(absent=90)
     m.tick(0, True)
     run_seconds(m, 659)
-    run_seconds(m, 80, present=False)  # 崩溃 -> 80 秒后重启
+    run_seconds(m, 80, present=False)
     before = m.session_watched
-    m.tick(m._now + 1, True)  # 回来了
+    m.tick(m._now + 1, True)
     assert m.session_active is True
     assert m.session_watched == pytest.approx(before, abs=1)
     assert m.interrupts == 0
-    # 距 20 分钟只差约 541 秒，不应重新起算
     run_seconds(m, 545)
     assert m.interrupts == 1
 
 
 def test_guard_started_after_browser_already_running():
-    """开机时浏览器已在跑：守门员首轮 tick 就能抓到，并从 0 起算。"""
     m = make()
     res = m.tick(0.0, True)
     assert "session_start" in res.events
@@ -169,7 +300,6 @@ def test_guard_started_after_browser_already_running():
 
 
 def test_window_closed_stops_counting_immediately():
-    """窗口消失（进程常驻）→ presence.counts=False → 立刻停止累计。"""
     m = make()
     m.tick(0.0, True)
     run_seconds(m, 120)
@@ -183,25 +313,33 @@ def test_grace_comes_from_config():
     cfg = Config(interval_min=20, grace_min=5, time_scale=0.02)
     m = GuardMachine(MachineConfig.from_config(cfg), now=0.0)
     m.tick(0.0, True)
-    run_seconds(m, cfg.interval_sec)
+    run_seconds(m, cfg.interval_sec + 1)
     sec = m.resolve_extend(cfg.grace_min, scale=cfg.time_scale)
     assert sec == pytest.approx(5 * 60 * 0.02)
     res = run_seconds(m, sec)
     assert "interrupt" in res.events
 
 
+def test_config_window_and_lock_come_from_settings():
+    cfg = Config(interval_min=20, window_min=60, lock_min=5, cycle_extend_min=5, time_scale=0.01)
+    mc = MachineConfig.from_config(cfg)
+    assert mc.window_sec == pytest.approx(3600 * 0.01)
+    assert mc.lock_sec == pytest.approx(300 * 0.01)
+    assert mc.cycle_cap_sec == pytest.approx(300 * 0.01)
+
+
 def test_multiple_windows_do_not_double_count():
     m = make()
-    for i in range(1200):
-        m.tick(float(i + 1), True)  # presence 是布尔量，多窗口不会叠加
-    assert m.session_watched == pytest.approx(1200, abs=1)
+    for i in range(1202):
+        m.tick(float(i + 1), True)
+    assert m.session_watched == pytest.approx(1202, abs=1)
     assert m.interrupts == 1
 
 
 def test_clock_jump_is_capped():
     m = make()
     m.tick(0, True)
-    m.tick(1000, True)  # 休眠 1000 秒
+    m.tick(1000, True)
     assert m.session_watched <= 5.0
 
 
@@ -214,15 +352,28 @@ def test_state_roundtrip():
     m2.restore(snap)
     assert m2.session_active and m2.watched == pytest.approx(300, abs=1)
     assert m2.phase == Phase.COUNTING
+    assert m2.window_watched() == pytest.approx(300, abs=2)
+
+
+def test_restore_keeps_lock_left():
+    m = make()
+    m.tick(0, True)
+    run_seconds(m, 1202)
+    m.resolve_study()
+    run_seconds(m, 100)
+    m2 = make()
+    m2.restore(m.snapshot())
+    assert m2.phase == Phase.LOCKED
+    assert m2.lock_left == pytest.approx(200, abs=2)
 
 
 def test_restore_interrupt_returns_to_counting():
     m = make()
     m.tick(0, True)
-    run_seconds(m, 1200)
+    run_seconds(m, 1202)
     m2 = make()
     m2.restore(m.snapshot())
-    assert m2.phase == Phase.COUNTING  # 打断界面不可能跨进程存活
+    assert m2.phase == Phase.COUNTING
 
 
 def test_time_scale_from_config():

@@ -8,7 +8,7 @@ def test_defaults():
     c = Config()
     assert c.interval_min == 20 and c.grace_min == 5
     assert c.extend_options == [1, 2, 3, 4, 5]
-    assert c.count_when_minimized is True
+    assert c.count_when_minimized is False
 
 
 def test_production_defaults_are_20_and_5():

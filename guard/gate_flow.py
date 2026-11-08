@@ -1,11 +1,16 @@
-"""入口包装（强制层）：先验密码，再拉起浏览器；守门员不可用时默认不放开。
+"""入口包装（强制层）：先验密码，再确认守门员活着，最后才放开浏览器。
 
 - 入口层不扫描、不枚举、不终止任何进程，所以不可能误杀浏览器子进程。
-- 守门员已经在跑 → 复用；没在跑 → 先起 `--hidden`，起不来就明确提示并放弃（fail-closed）。
-- 按住 Shift 启动 = 降级路：只做密码校验，直接拉起浏览器，**不启动守门员**；这条路径同样要验密码。
+- **没有“浏览器已开就只置前”的免密路径**：不管浏览器有没有窗口，密码窗都要过。
+- 守门员判活看心跳（控制通道 status 里的 `app.tick_age_ms`），不看“进程在不在”：
+  心跳超过 HEARTBEAT_MAX_MS 没更新就视为不活，拉起 `--hidden` 等心跳；
+  拉起后 GUARD_START_TIMEOUT 秒仍无心跳 → 明确提示并放弃（fail-closed），不会一动不动地干等。
+- 浏览器已经有窗口时不新开、也不关闭，只推到后台（最小化），由守门员接管计时。
+- 按住 Shift 启动 = 降级路：只做密码校验、直接放开浏览器，**不启动守门员**；这条路径同样要验密码。
 """
 from __future__ import annotations
 
+import os
 import queue
 import subprocess
 import sys
@@ -13,7 +18,8 @@ import time
 import traceback
 from pathlib import Path
 
-from . import launcher
+from . import clock, launcher
+from .cooldown import cooldown_view, resume_text
 from .config import load_config, save_config
 from .gate_store import is_configured, save_password, verify as verify_password
 from .ipc import ControlServer, send_command
@@ -27,33 +33,217 @@ AUTH_INSTANCE = "auth_instance.json"
 AUTH_PORT_START = 47840
 TTL_SEC = 120.0
 
+# 主循环每 500ms tick 一次；5 秒没刷新心跳就按“进程在、人已死”处理。
+HEARTBEAT_MAX_MS = 5000
+# 控制通道能应答但心跳旧：先给冷启动/建层的宽限，再判定不活。
+HEARTBEAT_GRACE_SEC = 3.0
+# 拉起后等心跳的硬上限；到点就提示，不再无限等待。
+GUARD_START_TIMEOUT = 20.0
+# 端口槽位并发锁：同一时刻只允许一个入口 Popen，其余入口只等心跳复用。
+LAUNCH_LOCK_NAME = "guard_launch.lock"
+LAUNCH_LOCK_TTL_SEC = 30.0
+
 
 def _root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
-def ensure_guard(data_dir: Path, timeout: float = 30.0) -> tuple[bool, str]:
-    """守门员就绪：已在跑就复用；否则拉起 --hidden 并等控制通道应答。"""
-    if send_command(data_dir, {"cmd": "status"}, timeout=0.8):
-        return True, "already_running"
-    if is_frozen():
-        cmd = [sys.executable, "--hidden", "--data-dir", str(data_dir)]
-        cwd = str(Path(sys.executable).resolve().parent)
-    else:
-        cmd = [sys.executable, str(_root() / "run.py"), "--hidden", "--data-dir", str(data_dir)]
-        cwd = str(_root())
+def _status(data_dir: Path, timeout: float = 0.8) -> dict | None:
+    st = send_command(data_dir, {"cmd": "status"}, timeout=timeout)
+    return st if isinstance(st, dict) else None
+
+
+def guard_health(data_dir: Path, *, grace: float = 0.0) -> tuple[bool, str]:
+    """用心跳判活：返回 (是否活着, 说明)。
+
+    只看 `app.tick_age_ms`（主线程最近一次 tick 距今多少毫秒），
+    进程在不在、pid 有没有都不作为依据——进程活着但主线程停摆同样算“不活”。
+    """
+    st = _status(data_dir)
+    if st is None:
+        return False, "no_response"
+    app = st.get("app") or {}
+    if not bool(app.get("running", True)):
+        return False, "stopped"
+    age = app.get("tick_age_ms")
     try:
-        subprocess.Popen(cmd, cwd=cwd, close_fds=True, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         creationflags=DETACHED | CREATE_NEW_GROUP | NO_WINDOW)
-    except Exception as exc:
-        return False, f"拉起失败：{type(exc).__name__}: {exc}"
-    deadline = time.monotonic() + float(timeout)
-    while time.monotonic() < deadline:
-        if send_command(data_dir, {"cmd": "status"}, timeout=0.5):
-            return True, "started"
-        time.sleep(0.25)
-    return False, "守门员启动后 30 秒内没有响应"
+        age = int(age)
+    except (TypeError, ValueError):
+        return False, "no_tick_age_ms"
+    if age <= HEARTBEAT_MAX_MS:
+        return True, f"tick_age_ms={age}"
+    if grace > 0:
+        deadline = time.monotonic() + float(grace)
+        while time.monotonic() < deadline:
+            time.sleep(0.25)
+            st = _status(data_dir, timeout=0.4)
+            if st is None:
+                return False, "no_response"
+            app = st.get("app") or {}
+            if not bool(app.get("running", True)):
+                return False, "stopped"
+            try:
+                age = int(app.get("tick_age_ms"))
+            except (TypeError, ValueError):
+                return False, "no_tick_age_ms"
+            if age <= HEARTBEAT_MAX_MS:
+                return True, f"tick_age_ms={age}"
+    return False, f"stale_heartbeat={age}ms"
+
+
+def acquire_launch_lock(data_dir: Path) -> bool:
+    """端口槽位并发锁：O_CREAT|O_EXCL，30 秒过期。
+
+    抢不到的入口**不许 Popen**，只能等心跳并复用；否则两个入口各起一个，
+    后起的会覆盖 instance.json，先起的成孤儿继续计时（双倍打断）。
+    """
+    path = Path(data_dir) / LAUNCH_LOCK_NAME
+    try:
+        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        try:
+            age = time.time() - path.stat().st_mtime
+        except OSError:
+            age = 0.0
+        if age <= LAUNCH_LOCK_TTL_SEC:
+            return False
+        try:
+            path.unlink()
+        except OSError:
+            return False
+        try:
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except OSError:
+            return False
+    except OSError:
+        return False
+    try:
+        os.write(fd, f"{os.getpid()} {time.time():.0f}".encode("ascii"))
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    return True
+
+
+def release_launch_lock(data_dir: Path) -> None:
+    try:
+        (Path(data_dir) / LAUNCH_LOCK_NAME).unlink()
+    except OSError:
+        pass
+
+
+class _StartupWait:
+    """拉起守门员时的轻量等待窗：2 秒后才出现（避免一闪而过），成功/失败都会关掉。"""
+
+    def __init__(self) -> None:
+        self._win = None
+        self._label = None
+        self.closed = False
+
+    def __call__(self, elapsed: float) -> None:
+        if self.closed:
+            return
+        if self._win is None:
+            if elapsed < 2.0:
+                return
+            try:
+                self._build()
+            except Exception:
+                self.closed = True
+                return
+        try:
+            self._label.configure(text=f"正在启动守门员… 已等待 {int(elapsed)} 秒")
+            self._win.update()
+        except Exception:
+            self.closed = True
+
+    def _build(self) -> None:
+        import tkinter as tk
+
+        win = tk.Tk()
+        win.title("Tabbit Guard")
+        try:
+            win.attributes("-topmost", False)
+        except Exception:
+            pass
+        win.resizable(False, False)
+        win.configure(bg="#FFF8F1")
+        width, height = 420, 110
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        win.geometry(f"{width}x{height}+{(sw - width) // 2}+{(sh - height) // 2}")
+        tk.Label(win, text="正在启动守门员…", font=("Microsoft YaHei UI", 11, "bold"),
+                 bg="#FFF8F1", fg="#3F3733").pack(pady=(18, 4))
+        self._label = tk.Label(win, text="第 1 秒", font=("Microsoft YaHei UI", 9),
+                               bg="#FFF8F1", fg="#8D7C74")
+        self._label.pack()
+        win.update()
+        self._win = win
+
+    def close(self) -> None:
+        self.closed = True
+        win, self._win = self._win, None
+        self._label = None
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+
+def ensure_guard(data_dir: Path, timeout: float = GUARD_START_TIMEOUT, progress=None) -> tuple[bool, str]:
+    """守门员就绪：心跳健康就复用；不健康就拉起 --hidden 并等心跳（不是等端口）。"""
+    alive, detail = guard_health(data_dir, grace=HEARTBEAT_GRACE_SEC)
+    if alive:
+        return True, "already_running"
+
+    if _status(data_dir) is not None:
+        # 控制通道还应答，但主线程心跳停摆：再起一个也会被单实例逻辑挡回去，
+        # 直接按“超时兜底”报失败，交给用户/用户重试，绝不冻住入口。
+        return False, f"守门员心跳停摆（{detail}）"
+
+    started = time.monotonic()
+    deadline = started + float(timeout)
+    if not acquire_launch_lock(data_dir):
+        # 另一个入口正在拉守门员：只等心跳并复用，绝不第二个 Popen（会产生孤儿实例）
+        while time.monotonic() < deadline:
+            if progress is not None:
+                progress(time.monotonic() - started)
+            alive, detail = guard_health(data_dir)
+            if alive:
+                return True, "peer_started"
+            time.sleep(0.25)
+        return False, f"另一个入口正在启动守门员，但 {float(timeout):g} 秒内没有心跳（{detail}）"
+
+    try:
+        # 抢到锁后再确认一次：对方可能在后半秒内已经拉起来了
+        alive, detail = guard_health(data_dir)
+        if alive:
+            return True, "already_running"
+        if is_frozen():
+            cmd = [sys.executable, "--hidden", "--data-dir", str(data_dir)]
+            cwd = str(Path(sys.executable).resolve().parent)
+        else:
+            cmd = [sys.executable, str(_root() / "run.py"), "--hidden", "--data-dir", str(data_dir)]
+            cwd = str(_root())
+        try:
+            subprocess.Popen(cmd, cwd=cwd, close_fds=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=DETACHED | CREATE_NEW_GROUP | NO_WINDOW)
+        except Exception as exc:
+            return False, f"拉起失败：{type(exc).__name__}: {exc}"
+
+        while time.monotonic() < deadline:
+            if progress is not None:
+                progress(time.monotonic() - started)
+            alive, detail = guard_health(data_dir)
+            if alive:
+                return True, "started"
+            time.sleep(0.25)
+        return False, f"守门员启动后 {float(timeout):g} 秒内没有心跳（{detail}）"
+    finally:
+        release_launch_lock(data_dir)
 
 
 def _error_dialog(title: str, text: str) -> None:
@@ -69,6 +259,29 @@ def _error_dialog(title: str, text: str) -> None:
             root.destroy()
         except Exception:
             pass
+
+
+def _info_dialog(title: str, text: str) -> None:
+    import tkinter as tk
+    from tkinter import messagebox
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        messagebox.showinfo(title, text, parent=root)
+    finally:
+        try:
+            root.destroy()
+        except Exception:
+            pass
+
+
+_REASON_TEXT = {
+    "quota_exhausted": "今日额度用完",
+    "user_ended": "用户主动结束",
+    "temporary": "临时退出",
+    "developer": "开发者退出",
+}
 
 
 def _ask_browser() -> str:
@@ -94,14 +307,6 @@ def run_entry(data_dir: Path, *, test_mode: bool = False, degrade: bool = False)
     cfg = load_config(store.config_path)
     if not store.config_path.exists():
         save_config(cfg, store.config_path)
-
-    # 浏览器已经有可见窗口：只置前，不重复问
-    try:
-        if launcher.foreground(cfg):
-            store.log("gate_foreground", reason="already_open")
-            return 0
-    except Exception:
-        pass
 
     exe = launcher.find_browser_exe(cfg)
     if not exe:
@@ -173,6 +378,9 @@ def run_entry(data_dir: Path, *, test_mode: bool = False, degrade: bool = False)
 
     if degrade:
         try:
+            if launcher.foreground(cfg):
+                store.log("gate_launch", exe=exe, mode="password_only_foreground")
+                return 0
             launcher.launch(exe)
         except Exception as exc:
             store.log("gate_launch_failed", exe=exe, reason=f"{type(exc).__name__}: {exc}")
@@ -181,21 +389,64 @@ def run_entry(data_dir: Path, *, test_mode: bool = False, degrade: bool = False)
         store.log("gate_launch", exe=exe, mode="password_only")
         return 0
 
-    ok, why = ensure_guard(data_dir)
+    # 密码已经过了，才允许看“守门员在不在/要不要拉起”（顺序不可前移）
+    alive, _detail = guard_health(data_dir)
+    if not alive:
+        view = cooldown_view(store.load_state() or {}, clock.wall_now())
+        reason_text = _REASON_TEXT.get(view["reason"], view["reason"] or "未知")
+        if view["needs_manual"]:
+            store.log("gate_quit_hold", reason=view["reason"], source="entry", mode="manual")
+            _info_dialog(
+                "守门员需要手动启动",
+                "上次是「开发者退出」，自动复活已被禁止，快捷方式这次不会拉起守门员，"
+                "浏览器也不会打开。\n\n"
+                "需要恢复请手动启动 Tabbit Guard（开始菜单或 TabbitGuard.exe）。\n"
+                "日志：%APPDATA%\\TabbitGuard\\logs\\guard.log",
+            )
+            return 3
+        if view["active"]:
+            resume = resume_text(view["until"])
+            store.log("gate_quit_hold", reason=view["reason"], source="entry",
+                      until=view["until"], resume=resume)
+            _info_dialog(
+                "守门员正在冷却",
+                f"上次退出原因：{reason_text}。\n"
+                f"守门员将在 {resume} 恢复，本次没有打开浏览器。\n\n"
+                "冷却期内快捷方式不会静默放行；到点后再点一次即可。\n"
+                "日志：%APPDATA%\\TabbitGuard\\logs\\guard.log",
+            )
+            return 3
+
+    wait_ui = _StartupWait()
+    try:
+        ok, why = ensure_guard(data_dir, progress=wait_ui)
+    finally:
+        wait_ui.close()
     if not ok:
-        store.log("gate_guard_unavailable", reason=why)
+        store.log("gate_guard_fail", reason=why, source="entry")
         _error_dialog(
             "守门员没有起来，浏览器没有打开",
             "为了不让你绕过守门员裸开浏览器，这次启动已放弃。\n\n"
             "可以这样继续：\n"
-            "  1) 先在托盘里启动 Tabbit Guard（或双击 TabbitGuard.exe 后取消密码窗），再点一次快捷方式；\n"
+            "  1) 稍等几秒再点一次快捷方式（刚登录时守门员可能还在冷启动）；\n"
             "  2) 或者按住 Shift 再点快捷方式：只校验密码，直接打开浏览器（不启动守门员）。\n\n"
             f"原因：{why}\n"
             "日志：%APPDATA%\\TabbitGuard\\logs\\guard.log",
         )
         return 3
 
+    store.log("gate_guard_ready", detail=why)
     send_command(data_dir, {"cmd": "auth_unlock", "exe": exe, "ttl": TTL_SEC}, timeout=0.8)
+
+    # 浏览器已经有窗口：推到后台（最小化）但不关闭，交给守门员接管计时；不再免密置前。
+    try:
+        moved = launcher.minimize(cfg)
+    except Exception:
+        moved = 0
+    if moved:
+        store.log("gate_launch", exe=exe, mode="guard_existing", minimized=moved)
+        return 0
+
     try:
         launcher.launch(exe)
     except Exception as exc:

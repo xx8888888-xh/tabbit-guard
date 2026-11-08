@@ -78,15 +78,49 @@ def test_running_without_window_when_not_required():
     assert p.detected is True and p.counts is True
 
 
-def test_minimized_counts_by_default():
+def test_minimized_not_counted_by_default():
     p = evaluate(procs(), wins(minimized=True), Config())
-    assert p.detected and p.all_minimized and p.counts
+    assert p.detected and p.all_minimized and p.counts is False
     assert p.reason == "窗口已最小化"
 
 
 def test_minimized_configurable():
-    p = evaluate(procs(), wins(minimized=True), Config(count_when_minimized=False))
+    p = evaluate(procs(), wins(minimized=True), Config(count_when_minimized=True))
+    assert p.detected is True and p.counts is True
+
+
+def test_unfocused_browser_not_counted():
+    """浏览器不在前台（用户在别的窗口）→ 不计时。"""
+    p = evaluate(procs(), wins(), Config(), foreground_pid=2024)
     assert p.detected is True and p.counts is False
+    assert p.reason == "浏览器不在前台"
+
+
+def test_idle_over_90_seconds_not_counted():
+    p = evaluate(procs(), wins(), Config(), foreground_pid=MAIN, idle_sec=120)
+    assert p.counts is False
+    assert "无输入" in p.reason
+
+
+def test_idle_but_media_playing_counts():
+    """看视频手不动：90 秒无输入但有媒体在播 → 仍然计时（否则永远不打断）。"""
+    p = evaluate(procs(), wins(), Config(), foreground_pid=MAIN, idle_sec=150, media_playing=True)
+    assert p.counts is True
+
+
+def test_media_exempt_can_be_disabled():
+    p = evaluate(procs(), wins(), Config(media_exempt=False), foreground_pid=MAIN,
+                 idle_sec=150, media_playing=True)
+    assert p.counts is False
+
+
+def test_focus_debounce_defaults():
+    cfg = Config().normalized()
+    assert cfg.focus_debounce_sec == 1.0
+    assert cfg.idle_max_sec == 90.0
+    assert cfg.media_exempt is True
+    assert cfg.window_min == 60.0 and cfg.lock_min == 5.0 and cfg.cycle_extend_min == 5.0
+    assert cfg.dev_exit is True
 
 
 def test_multiple_windows_count_once():

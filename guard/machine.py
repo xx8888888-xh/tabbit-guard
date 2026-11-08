@@ -2,16 +2,24 @@
 
 阶段：
   idle      浏览器不在跑，没有进行中的使用
-  counting  浏览器在跑，正在累计「本次使用」时间
+  counting  浏览器在前台且用户在场，正在累计「本次使用」时间
   absent    浏览器暂时消失（窗口关掉/崩溃），仍在容忍期内，随时可能恢复
   interrupt 全屏打断界面正在展示（此时不累计）
-  extend    用户选择了延长，正在倒计时（到点再次打断）
+  extend    用户选择了延长/锁定期续期，正在倒计时（到点再次打断）
+  locked    点了「我去学习」之后的 5 分钟禁看期（浏览器只最小化、不关闭）
 
-时间口径：
-- 只有 presence.counts=True 且未处于打断界面时才累计；
-- 到 interval 触发打断；用户做出选择后 watched 归零，重新从 20 分钟起算；
-- 延长 N 分钟 = 隐藏界面、N 分钟后再次打断；
-- 浏览器消失超过 absent_end_sec 才算本次使用结束（崩溃重启 < 90s 视为同一次使用，不清零）；
+时间口径（与用户确认的语义一致）：
+- **滑动 60 分钟窗口**：只统计窗口 [now-3600s, now] 内的有效观看时长；
+  窗口内累计 **> 20 分钟（严格大于 1200 秒）** 才触发打断。两小时里只看 20 分钟
+  （任意 60 分钟窗口内都不超过 1200 秒）就不会触发，也不会留下打断记录。
+- 有效观看 = 浏览器根窗口在前台 且（最近 90 秒内有键鼠输入 **或** 媒体在播放，
+  媒体豁免可配置、默认开）且未锁屏未休眠；`presence.counts=True` 且去抖通过才累计；
+- 账本跨会话保留：短暂离开（<90 秒）或中途关窗再开，都继续用同一个 60 分钟窗口；
+  只有自然打断（真的用满 20 分钟）才清空窗口，从 0 起算下一个 20 分钟；
+- **每个周期（两次自然打断之间）续期总时长 ≤5 分钟**：`cycle_cap_sec`；
+- 点「我去学习」→ 进入 locked 5 分钟，期间不累计；开浏览器会看到倒计时/续期页；
+- 锁定期内续期 N 分钟（≤本周期剩余额度）→ 变成 extend，到点再次打断；
+- 浏览器消失超过 absent_end_sec 才算本次使用结束（崩溃重启 < 90s 视为同一次使用）；
 - 多实例/多窗口只记一份时间（presence 是布尔量）。
 """
 from __future__ import annotations
@@ -28,22 +36,33 @@ class Phase(str, Enum):
     ABSENT = "absent"
     INTERRUPT = "interrupt"
     EXTEND = "extend"
+    LOCKED = "locked"
 
 
 @dataclass
 class TickResult:
     watched_delta: float = 0.0
-    events: list[str] = field(default_factory=list)  # session_start / session_end / interrupt / session_resume
+    events: list[str] = field(default_factory=list)  # session_start / session_end / interrupt / session_resume / lock_end
 
 
 @dataclass
 class MachineConfig:
     interval_sec: float = 1200.0
+    window_sec: float = 3600.0
     absent_end_sec: float = 90.0
+    lock_sec: float = 300.0        # 「我去学习」后不可再看的时长
+    cycle_cap_sec: float = 300.0   # 每个 20 分钟周期最多可续的时长
 
     @classmethod
     def from_config(cls, cfg) -> "MachineConfig":
-        return cls(interval_sec=cfg.interval_sec, absent_end_sec=float(cfg.absent_end_sec))
+        scale = float(getattr(cfg, "time_scale", 1.0) or 1.0)
+        return cls(
+            interval_sec=cfg.interval_sec,
+            window_sec=getattr(cfg, "window_sec", 3600.0 * scale),
+            absent_end_sec=float(cfg.absent_end_sec),
+            lock_sec=getattr(cfg, "lock_sec", 300.0 * scale),
+            cycle_cap_sec=getattr(cfg, "cycle_extend_sec", 300.0 * scale),
+        )
 
 
 class GuardMachine:
@@ -51,12 +70,16 @@ class GuardMachine:
         self.cfg = cfg
         self.phase = Phase.IDLE
         self.session_active = False
-        self.watched = 0.0            # 距上次打断结束的累计观看秒数
+        self.watched = 0.0            # 距上次打断结束的累计观看秒数（展示用）
         self.session_watched = 0.0    # 本次使用累计秒数
+        self.watch_log: list[tuple[float, float]] = []  # 滑动窗口内的观看区间（单调秒）
+        self.cycle_used = 0.0         # 本周期已授予的续期秒数（≤ cycle_cap_sec）
         self.extra_left = 0.0         # 延长剩余秒数
+        self.lock_left = 0.0          # 禁看剩余秒数
         self.absent_sec = 0.0
         self.interrupts = 0           # 本次使用被打断次数
-        self.extends = 0              # 本次使用延长次数
+        self.extends = 0              # 本次使用延长次数（含锁定期续期）
+        self.renewals = 0             # 锁定期续期次数
         self._now = now
         self.last_interrupt_at: float | None = None
 
@@ -69,6 +92,23 @@ class GuardMachine:
         """
         if now > self._now:
             self._now = now
+
+    def _window_sum(self, now: float) -> float:
+        """滑动窗口内的观看秒数；顺带把落在窗口外的区间裁掉。"""
+        cutoff = now - self.cfg.window_sec
+        keep: list[tuple[float, float]] = []
+        total = 0.0
+        for a, b in self.watch_log:
+            if b <= cutoff:
+                continue
+            a2 = max(a, cutoff)
+            keep.append((a2, b))
+            total += b - a2
+        self.watch_log = keep
+        return total
+
+    def window_watched(self) -> float:
+        return self._window_sum(self._now)
 
     def tick(self, now: float, present: bool, blocked: bool = False) -> TickResult:
         dt = min(max(now - self._now, 0.0), MAX_DT)
@@ -83,9 +123,14 @@ class GuardMachine:
                 self.session_active = True
                 self.watched = 0.0
                 self.session_watched = 0.0
+                # 滑动 60 分钟账本与续期预算**跨会话保留**：只有自然打断才清账本；
+                # 否则「看 10 分钟 → 走开 → 回来看 10 分钟」会永远凑不满 20 分钟，
+                # 与「任意 60 分钟窗口内累计 >20 分钟」的口径矛盾。
                 self.interrupts = 0
                 self.extends = 0
-                self.phase = Phase.COUNTING
+                self.renewals = 0
+                if self.phase == Phase.IDLE:
+                    self.phase = Phase.COUNTING
                 res.events.append("session_start")
             elif self.phase in (Phase.IDLE, Phase.ABSENT):
                 self.phase = Phase.COUNTING
@@ -98,72 +143,136 @@ class GuardMachine:
                 if self.absent_sec >= self.cfg.absent_end_sec:
                     res.events.append("session_end")
                     self.session_active = False
-                    self.phase = Phase.IDLE
                     self.watched = 0.0
-                    self.extra_left = 0.0
+                    # 锁定期/延长/打断界面不因浏览器消失而提前结束：
+                    # 锁定期按真实时间倒数，打断界面上的选择仍然有效。
+                    if self.phase in (Phase.COUNTING, Phase.ABSENT):
+                        self.phase = Phase.IDLE
+
+        # 2) 禁看期：按真实时间倒数，与浏览器是否在前台无关
+        if self.phase == Phase.LOCKED:
+            self.lock_left -= dt
+            if self.lock_left <= 0.0:
+                self.lock_left = 0.0
+                self.phase = Phase.COUNTING if self.session_active else Phase.IDLE
+                res.events.append("lock_end")
             return res
 
-        if blocked:
+        if not present or blocked:
             return res
 
-        # 2) 累计
+        # 3) 累计（只看前台活跃时间）
         if self.phase in (Phase.COUNTING, Phase.EXTEND):
             self.watched += dt
             self.session_watched += dt
+            if self.watch_log and now - self.watch_log[-1][1] <= 1.0:
+                a, _b = self.watch_log[-1]
+                self.watch_log[-1] = (a, now)
+            else:
+                self.watch_log.append((now - dt, now))
             res.watched_delta = dt
             if self.phase == Phase.EXTEND:
                 self.extra_left -= dt
                 if self.extra_left <= 0.0:
                     self.extra_left = 0.0
-                    self.fire_interrupt(now, res)
+                    self.fire_interrupt(now, res, natural=False)
 
-        # 3) 到点打断
-        if self.phase == Phase.COUNTING and self.watched >= self.cfg.interval_sec:
-            self.fire_interrupt(now, res)
+        # 4) 滑动窗口到点打断（窗口内累计 >20 分钟）
+        if self.phase == Phase.COUNTING and self._window_sum(now) > self.cfg.interval_sec:
+            self.fire_interrupt(now, res, natural=True)
         return res
 
-    def fire_interrupt(self, now: float, res: TickResult | None = None) -> TickResult:
+    def fire_interrupt(self, now: float, res: TickResult | None = None, natural: bool = True) -> TickResult:
         self.phase = Phase.INTERRUPT
         self.interrupts += 1
         self.last_interrupt_at = now
+        if natural:
+            # 本次 20 分钟已用掉：清空滑动窗口，下一个 20 分钟重新累计
+            self.watch_log = []
+            self.cycle_used = 0.0
         if res is None:
             res = TickResult()
         res.events.append("interrupt")
         return res
 
     # ------------------------------------------------------------ 用户选择
+    def remaining_cycle_allowance(self) -> float:
+        return max(0.0, self.cfg.cycle_cap_sec - self.cycle_used)
+
     def resolve_extend(self, minutes: float, scale: float = 1.0) -> float:
-        """延长 minutes 分钟；返回本次延长的秒数（已按 time_scale 缩放）。"""
+        """打断页延长 minutes 分钟；返回实际授予秒数（受本周期 5 分钟总上限约束）。"""
         if self.phase != Phase.INTERRUPT:
             raise ValueError(f"当前阶段不可延长：{self.phase}")
-        sec = max(float(minutes), 0.05) * 60.0 * scale
-        self.extra_left = sec
+        want = max(float(minutes), 0.05) * 60.0 * scale
+        grant = min(want, self.remaining_cycle_allowance())
+        if grant <= 0.0:
+            return 0.0
+        self.extra_left = grant
+        self.cycle_used += grant
         self.watched = 0.0
         self.extends += 1
         self.phase = Phase.EXTEND if self.session_active else Phase.IDLE
-        return sec
+        return grant
 
     def resolve_study(self) -> None:
+        """「我去学习」：进入 5 分钟禁看期（浏览器只最小化、不关闭）。
+
+        这算真的休息了一次：20 分钟账本与续期预算一起归零，锁定期结束后是新的周期。
+        """
         if self.phase != Phase.INTERRUPT:
             raise ValueError(f"当前阶段不可确认离开：{self.phase}")
         self.watched = 0.0
         self.extra_left = 0.0
-        self.phase = Phase.COUNTING if self.session_active else Phase.IDLE
+        self.watch_log = []
+        self.cycle_used = 0.0
+        self.lock_left = self.cfg.lock_sec
+        self.phase = Phase.LOCKED if self.session_active else Phase.IDLE
+
+    def renew_from_lock(self, minutes: float, scale: float = 1.0) -> float:
+        """锁定期内续期：最多续到本周期 5 分钟额度用完。返回授予秒数（0 = 额度已用完）。"""
+        if self.phase != Phase.LOCKED:
+            raise ValueError(f"当前不在锁定期：{self.phase}")
+        want = max(float(minutes), 0.0) * 60.0 * scale
+        grant = min(want, self.remaining_cycle_allowance())
+        if grant <= 0.0:
+            return 0.0
+        self.extra_left = grant
+        self.cycle_used += grant
+        self.renewals += 1
+        self.extends += 1
+        self.lock_left = 0.0
+        self.phase = Phase.EXTEND if self.session_active else Phase.IDLE
+        return grant
 
     def reset_session(self) -> None:
         self.session_active = False
         self.phase = Phase.IDLE
         self.watched = 0.0
         self.session_watched = 0.0
+        self.watch_log = []
+        self.cycle_used = 0.0
         self.extra_left = 0.0
+        self.lock_left = 0.0
         self.absent_sec = 0.0
 
     # ---------------------------------------------------------------- 查询
+    def state_code(self) -> str:
+        """开发者退出日志用的状态码：NORMAL / BREAK / LOCK / EXTEND / EXHAUSTED。"""
+        if self.phase == Phase.LOCKED:
+            return "LOCK"
+        if self.phase == Phase.EXTEND:
+            return "EXTEND"
+        if self.phase == Phase.INTERRUPT:
+            return "EXHAUSTED" if self.remaining_cycle_allowance() <= 0 else "BREAK"
+        return "NORMAL"
+
     def next_interrupt_in(self) -> float | None:
         if self.phase == Phase.COUNTING:
-            return max(0.0, self.cfg.interval_sec - self.watched)
+            return max(0.0, self.cfg.interval_sec - self._window_sum(self._now))
         if self.phase == Phase.EXTEND:
             return max(0.0, self.extra_left)
+        if self.phase == Phase.LOCKED:
+            return max(0.0, self.lock_left)
         return None
 
     def snapshot(self) -> dict:
@@ -172,10 +281,14 @@ class GuardMachine:
             "session_active": self.session_active,
             "watched": self.watched,
             "session_watched": self.session_watched,
+            "watch_log": [[round(a, 3), round(b, 3)] for a, b in self.watch_log],
+            "cycle_used": self.cycle_used,
             "extra_left": self.extra_left,
+            "lock_left": self.lock_left,
             "absent_sec": self.absent_sec,
             "interrupts": self.interrupts,
             "extends": self.extends,
+            "renewals": self.renewals,
             "last_interrupt_at": self.last_interrupt_at,
         }
 
@@ -189,10 +302,14 @@ class GuardMachine:
         self.session_active = bool(snap.get("session_active", False))
         self.watched = float(snap.get("watched", 0.0))
         self.session_watched = float(snap.get("session_watched", 0.0))
+        self.watch_log = [(float(a), float(b)) for a, b in (snap.get("watch_log") or [])]
+        self.cycle_used = float(snap.get("cycle_used", 0.0))
         self.extra_left = float(snap.get("extra_left", 0.0))
+        self.lock_left = float(snap.get("lock_left", 0.0))
         self.absent_sec = float(snap.get("absent_sec", 0.0))
         self.interrupts = int(snap.get("interrupts", 0))
         self.extends = int(snap.get("extends", 0))
+        self.renewals = int(snap.get("renewals", 0))
         self.last_interrupt_at = snap.get("last_interrupt_at")
         if self.phase == Phase.INTERRUPT:
             # 打断界面不可能跨进程存活，恢复时回到计数态

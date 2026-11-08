@@ -277,6 +277,11 @@ def build_interrupt_scene(
     extend_options: list[int],
     background: str = "",
     first_name: str = "Tabbit",
+    headline: str | None = None,
+    body_lines: list[str] | None = None,
+    foot_line: str | None = None,
+    dev_exit: bool = True,
+    mode: str = "interrupt",
 ) -> Scene:
     w, h = size
     k = scale_k(w, h)
@@ -295,11 +300,17 @@ def build_interrupt_scene(
     T.draw_text(img, (left + int(86 * k), top + int(78 * k)),
                 "TABBIT GUARD  ·  该休息啦", int(21 * k), fill=T.CORAL_DEEP, anchor="la", tracking=2.4 * k)
 
-    T.draw_text(img, (left, top + int(150 * k)), "先停一下下吧～", int(78 * k), fill=T.INK, anchor="la")
+    T.draw_text(img, (left, top + int(150 * k)), headline or "先停一下下吧～", int(78 * k), fill=T.INK, anchor="la")
 
-    body = f"你在 {first_name} 里已经待了 {session_text}。"
-    T.draw_text(img, (left, top + int(262 * k)), body, int(33 * k), fill=T.INK_SOFT, anchor="la")
-    T.draw_text(img, (left, top + int(312 * k)), "去学习、工作一小会儿，眼睛和脑子都会谢谢你。", int(33 * k), fill=T.INK_SOFT, anchor="la")
+    if body_lines:
+        body_y = top + int(262 * k)
+        for line in body_lines:
+            T.draw_text(img, (left, body_y), line, int(33 * k), fill=T.INK_SOFT, anchor="la")
+            body_y += int(50 * k)
+    else:
+        body = f"你在 {first_name} 里已经待了 {session_text}。"
+        T.draw_text(img, (left, top + int(262 * k)), body, int(33 * k), fill=T.INK_SOFT, anchor="la")
+        T.draw_text(img, (left, top + int(312 * k)), "去学习、工作一小会儿，眼睛和脑子都会谢谢你。", int(33 * k), fill=T.INK_SOFT, anchor="la")
 
     T.draw_text(img, (left, top + int(388 * k)),
                 f"今天已累计 {today_text} · 第 {today_interrupts} 次打断 · 已延长 {today_extends} 次",
@@ -316,21 +327,38 @@ def build_interrupt_scene(
     chips_cy = line_y + int(98 * k)
     chip_w = int(86 * k)
     gap = int(18 * k)
-    total = chip_w * len(extend_options) + gap * (len(extend_options) - 1)
-    x = int(cx - total / 2)
-    for m in extend_options:
-        buttons.append(make_button(f"extend:{m}", f"{m} 分钟", (x + chip_w // 2, chips_cy), "chip", k, width=chip_w))
-        x += chip_w + gap
+    if extend_options:
+        total = chip_w * len(extend_options) + gap * (len(extend_options) - 1)
+        x = int(cx - total / 2)
+        for m in extend_options:
+            buttons.append(make_button(f"extend:{m}", f"{m} 分钟", (x + chip_w // 2, chips_cy), "chip", k, width=chip_w))
+            x += chip_w + gap
+    else:
+        T.draw_text(img, (cx, chips_cy), "本周期可续额度已经用完了，等倒计时结束就好。",
+                    int(24 * k), fill=T.FAINT, anchor="mm")
 
     btn_cy = line_y + int(194 * k)
-    buttons.append(make_button("extend_grace", f"再看 {int(grace_min)} 分钟", (cx - int(148 * k), btn_cy),
-                               "primary", k, width=int(312 * k)))
-    buttons.append(make_button("study", "我去学习啦", (cx + int(172 * k), btn_cy), "ghost", k, width=int(282 * k)))
+    if mode == "lock":
+        if extend_options:
+            buttons.append(make_button("extend_grace", f"再续 {int(min(grace_min, max(extend_options)))} 分钟",
+                                       (cx, btn_cy), "primary", k, width=int(312 * k)))
+    else:
+        buttons.append(make_button("extend_grace", f"再看 {int(grace_min)} 分钟", (cx - int(148 * k), btn_cy),
+                                   "primary", k, width=int(312 * k)))
+        buttons.append(make_button("study", "我去学习啦", (cx + int(172 * k), btn_cy), "ghost", k, width=int(282 * k)))
 
     foot_y = top + int(748 * k)
-    T.draw_text(img, (cx, top + int(712 * k)), "关掉浏览器，计时会自动停止 · Esc 不会关掉这扇窗",
+    T.draw_text(img, (cx, top + int(712 * k)),
+                foot_line or "关掉浏览器，计时会自动停止 · Esc 或右上角 × 可以关掉这层",
                 int(19 * k), fill=T.FAINT, anchor="mm")
     buttons.append(make_button("quit", "退出程序（需先回答 3 个问题）", (cx, foot_y), "link", k))
+
+    # 右上角 ×：任何弹出层都要能关掉（关掉 ≠ 解锁，宿主会按当前状态继续锁/计时）
+    buttons.append(make_button("dismiss", "×", (cx + cw // 2 - int(46 * k), top + int(44 * k)), "link", k,
+                               width=int(60 * k)))
+    # 右下角开发者退出（配置 dev_exit=False 时不渲染，热区也不存在）
+    if dev_exit:
+        buttons.append(make_button("dev_exit", "开发者退出", (w - int(120 * k), h - int(46 * k)), "link", k))
     return Scene(img.convert("RGB"), buttons, w, h)
 
 
@@ -387,4 +415,7 @@ def build_quit_scene(
                                width=int(300 * k), enabled=ok))
     buttons.append(make_button("cancel_quit", "先不退出", (cx + int(168 * k), top + int(624 * k)), "ghost", k,
                                width=int(220 * k)))
+    # 右上角 ×：等同“先不退出”，关掉后焦点回到原页面、不改变计时
+    buttons.append(make_button("cancel_quit", "×", (cx + cw // 2 - int(46 * k), top + int(44 * k)), "link", k,
+                               width=int(60 * k)))
     return Scene(img.convert("RGB"), buttons, w, h)

@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "file": "guard-screen.html",
-  "version": "1.0.0+b83e0ae2bd61",
-  "build": "b83e0ae2bd61",
-  "bytes": 230293,
-  "sha256": "8040bf1e55dbf2fbd1bcd71f8096eafb86ad8c27a5eb78b01babc9e1e95ed6af",
+  "version": "1.0.0+77a3b843bca7",
+  "build": "77a3b843bca7",
+  "bytes": 246422,
+  "sha256": "97db0277611cbd46a73c20a20ceaa54e450dc851bd529bc17f2a729b8a6333b4",
   "markers": [
     "data-scale",
     "--scale",
@@ -14,5 +14,5 @@
     "#screen",
     "data-guard-version"
   ],
-  "builtAt": "2026-11-07T11:24:36Z"
+  "builtAt": "2026-11-08T02:06:25Z"
 }

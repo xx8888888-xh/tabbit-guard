@@ -23,11 +23,18 @@ class Config:
     process_names: list[str] = field(default_factory=lambda: list(DEFAULT_PROCESS_NAMES))
     window_classes: list[str] = field(default_factory=lambda: list(DEFAULT_WINDOW_CLASSES))
     require_window: bool = True          # True = 必须有可见窗口才算“正在使用”
-    count_when_minimized: bool = True    # 最小化/被遮挡是否继续计时
+    count_when_minimized: bool = False   # 最小化/被遮挡不计时（只看前台）
+    count_when_unfocused: bool = False   # 浏览器不在前台不计时
+    idle_max_sec: float = 90.0           # 前台但 90 秒内无键鼠输入 → 视为“人不在”
+    media_exempt: bool = True            # 媒体豁免：浏览器有音频在播时，即使无输入也计时
+    focus_debounce_sec: float = 1.0      # 前台/活跃判定去抖：连续 1 秒（2 个 0.5s 采样）为同一状态
     absent_end_sec: int = 90             # 浏览器消失多久后判定“本次使用结束”（容忍崩溃重启）
     # 节奏
-    interval_min: float = 20.0           # 每 20 分钟打断
-    grace_min: float = 5.0               # 5 分钟应急缓冲
+    interval_min: float = 20.0           # 滑动 60 分钟窗口内累计达到 20 分钟即打断
+    window_min: float = 60.0             # 滑动窗口长度（分钟）
+    lock_min: float = 5.0                # 「我去学习」后的禁看时长
+    cycle_extend_min: float = 5.0        # 每个 20 分钟周期最多可续的总时长
+    grace_min: float = 5.0               # 单次延长上限（与 cycle_extend_min 共同生效）
     extend_options: list[int] = field(default_factory=lambda: [1, 2, 3, 4, 5])
     # 外观
     background_image: str = ""           # 自定义背景（空 = 默认插画）
@@ -44,6 +51,18 @@ class Config:
     # 调试/验收：时间缩放（1.0 = 真实时间；0.01 = 20 分钟压缩成 12 秒）
     time_scale: float = 1.0
     autostart_hint: bool = True
+    # 开发者退出：右下角固定按钮，点击直接结束守门进程（绕过锁定/倒计时）。
+    # 临时开发口，默认开；关掉后按钮不渲染、热区也不存在。
+    dev_exit: bool = True
+    # 测试阶段（默认）：全屏层不置顶、不抢焦点、不阻断 Alt+Tab。
+    # 需要提醒时靠任务栏闪烁 + 气泡，而不是压在最上层。
+    overlay_topmost: bool = False
+    steal_focus: bool = False
+    # 打断界面亮出来之后，用户不理它、继续在前台看浏览器多久，就按「我去学习」处理
+    # （最小化浏览器 + 5 分钟禁看）。不置顶之后必须靠这条堵住「不管提示＝随便看」。
+    interrupt_ignore_sec: float = 30.0
+    # 启动自检里的「窗口/全屏两种尺寸真渲染一遍」：默认开；关掉只做静态检查
+    render_selfcheck: bool = True
 
     def normalized(self) -> "Config":
         c = Config(**asdict(self))
@@ -51,7 +70,12 @@ class Config:
         if not c.process_names:
             c.process_names = list(DEFAULT_PROCESS_NAMES)
         c.interval_min = float(min(max(c.interval_min, 0.05), 600))
+        c.window_min = float(min(max(c.window_min, 1.0), 1440))
+        c.lock_min = float(min(max(c.lock_min, 0.05), 120))
+        c.cycle_extend_min = float(min(max(c.cycle_extend_min, 0.05), 120))
         c.grace_min = float(min(max(c.grace_min, 0.05), 120))
+        c.idle_max_sec = float(min(max(c.idle_max_sec, 5.0), 7200))
+        c.focus_debounce_sec = float(min(max(c.focus_debounce_sec, 0.0), 10.0))
         c.extend_options = sorted({int(m) for m in c.extend_options if 1 <= int(m) <= 60}) or [1, 2, 3, 4, 5]
         c.absent_end_sec = int(min(max(c.absent_end_sec, 5), 3600))
         c.window_classes = [w.strip() for w in c.window_classes if w and w.strip()] or list(DEFAULT_WINDOW_CLASSES)
@@ -59,6 +83,7 @@ class Config:
         c.overlay_monitor = c.overlay_monitor if c.overlay_monitor in ("all", "primary", "active") else "all"
         c.time_scale = float(min(max(c.time_scale, 0.001), 10.0))
         c.background_blur = float(min(max(c.background_blur, 0.0), 12.0))
+        c.interrupt_ignore_sec = float(min(max(c.interrupt_ignore_sec, 0.0), 600.0))
         return c
 
     # ---- 秒级换算（已应用 time_scale）----
@@ -69,6 +94,18 @@ class Config:
     @property
     def grace_sec(self) -> float:
         return self.grace_min * 60.0 * self.time_scale
+
+    @property
+    def window_sec(self) -> float:
+        return self.window_min * 60.0 * self.time_scale
+
+    @property
+    def lock_sec(self) -> float:
+        return self.lock_min * 60.0 * self.time_scale
+
+    @property
+    def cycle_extend_sec(self) -> float:
+        return self.cycle_extend_min * 60.0 * self.time_scale
 
     def extension_sec(self, minutes: int) -> float:
         return float(minutes) * 60.0 * self.time_scale

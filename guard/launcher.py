@@ -87,13 +87,18 @@ def launch(exe: str) -> subprocess.Popen:
     )
 
 
-def foreground(cfg) -> bool:
-    """浏览器已有可见窗口时只置前，不再问密码。"""
+def _browser_windows(cfg) -> list:
+    """浏览器进程当前可见的顶层窗口（多窗口/多实例都算）。"""
     names = {normalize_process_name(n) for n in cfg.process_names}
     pids = {p.pid for p in sample_processes() if normalize_process_name(p.name) in names}
     if not pids:
-        return False
-    wins = [w for w in sample_windows() if w.pid in pids and w.visible]
+        return []
+    return [w for w in sample_windows() if w.pid in pids and w.visible]
+
+
+def foreground(cfg) -> bool:
+    """把已经打开的浏览器窗口置前（降级路用；强制路不允许靠它跳过密码）。"""
+    wins = _browser_windows(cfg)
     if not wins:
         return False
     wanted = set(getattr(cfg, "window_classes", []) or [])
@@ -105,3 +110,24 @@ def foreground(cfg) -> bool:
     except Exception:
         pass
     return True
+
+
+def minimize(cfg) -> int:
+    """把浏览器所有可见窗口推到后台（SW_MINIMIZE），**不关闭进程、不销毁窗口**。
+
+    入口发现“浏览器已开”时用它：窗口保留，只是让守门员重新接管计时；
+    返回实际最小化的窗口数（0 表示本来就没有可见窗口，需要新拉起）。
+    """
+    wins = _browser_windows(cfg)
+    if not wins:
+        return 0
+    from .winutil import minimize_window
+
+    done = 0
+    for win in wins:
+        try:
+            if minimize_window(win.hwnd):
+                done += 1
+        except Exception:
+            continue
+    return done

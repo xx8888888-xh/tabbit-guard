@@ -1,4 +1,8 @@
-"""全屏置顶窗口：打断界面与退出问卷都基于它。"""
+"""全屏覆盖窗口：打断界面与退出问卷都基于它。
+
+测试阶段默认**不置顶、不抢焦点**（enforce_focus=False）：窗口按普通层叠窗口显示，
+Alt+Tab/任务栏都能正常把别的程序拉上来；需要提醒时用任务栏闪烁 + 托盘气泡。
+"""
 from __future__ import annotations
 
 import tkinter as tk
@@ -13,10 +17,10 @@ BG = "#1b1412"
 
 
 class FullscreenOverlay:
-    """无边框、覆盖整个虚拟桌面、置顶、抢焦点、拦截点击。"""
+    """覆盖整个虚拟桌面、拦截点击的窗口（可选：是否置顶/抢焦点）。"""
 
     def __init__(self, root: tk.Misc, scene: Scene, on_action: Callable[[str], None], *,
-                 enforce_focus: bool = True, cursor: str = "arrow",
+                 enforce_focus: bool = False, cursor: str = "arrow",
                  bounds: tuple[int, int, int, int] | None = None) -> None:
         self.root = root
         self.scene = scene
@@ -33,7 +37,7 @@ class FullscreenOverlay:
         self.win.overrideredirect(True)
         self.win.geometry(f"{vw}x{vh}+{vx}+{vy}")
         self.win.configure(bg=BG)
-        self.win.attributes("-topmost", True)
+        self.win.attributes("-topmost", bool(enforce_focus))
         try:
             self.win.wm_attributes("-alpha", 0.0)  # 先透明，画完再显示，避免白闪
         except tk.TclError:
@@ -49,20 +53,25 @@ class FullscreenOverlay:
 
         self.canvas.bind("<Button-1>", self._on_click)
         self.canvas.bind("<Motion>", self._on_motion)
-        self.canvas.bind("<Escape>", lambda e: "break")
+        self.canvas.bind("<Escape>", self._on_escape)
 
         self.win.update_idletasks()
         self.win.deiconify()
         self.hwnd = winutil.root_hwnd(self.win)
-        winutil.keep_topmost(self.hwnd)
-        self.win.focus_force()
-        winutil.force_foreground(self.hwnd, self.win.winfo_id())
+        if enforce_focus:
+            winutil.force_foreground(self.hwnd, self.win.winfo_id())
+            self.win.focus_force()
+        else:
+            # 不置顶也不抢焦点：只把窗口提到本进程内的最前，然后立刻降级为非置顶
+            winutil.demote_window(self.hwnd)
+            self.win.lift()
+        winutil.flash_taskbar(self.hwnd, count=2)
         try:
             self.win.wm_attributes("-alpha", 1.0)
         except tk.TclError:
             pass
-        if enforce_focus:
-            self._focus_job = self.win.after(400, self._enforce)
+        self._flash_left = 4  # 非置顶路径：最多闪 4 次任务栏，之后不再打扰
+        self._focus_job = self.win.after(400, self._enforce)
 
     # ------------------------------------------------------------------ 渲染
     def _render_scene(self, scene: Scene) -> None:
@@ -105,6 +114,11 @@ class FullscreenOverlay:
             return
         self.on_action(b.key)
 
+    def _on_escape(self, event):
+        """Esc 等同右上角叉：关掉弹层；宿主按当前状态决定“继续锁”还是“转 5 分钟锁定”。"""
+        self.on_action("dismiss")
+        return "break"
+
     def _on_motion(self, event) -> None:
         b = self._hit(event.x, event.y)
         key = b.key if (b and b.enabled) else None
@@ -140,13 +154,20 @@ class FullscreenOverlay:
         if self._closed:
             return
         try:
-            winutil.keep_topmost(self.hwnd)
-            if winutil.foreground_hwnd() != self.hwnd:
-                winutil.force_foreground(self.hwnd, self.win.winfo_id())
+            if self.enforce_focus:
+                # 用户主动打开（退出问卷）：允许焦点落上来，但不置顶
+                if winutil.foreground_hwnd() != self.hwnd:
+                    winutil.force_foreground(self.hwnd, self.win.winfo_id())
+            else:
+                # 非置顶路径：不抢焦点，只在前 20 秒闪任务栏提醒
+                winutil.demote_window(self.hwnd)
+                if self._flash_left > 0:
+                    self._flash_left -= 1
+                    winutil.flash_taskbar(self.hwnd, count=2)
         except Exception:
             pass
         try:
-            self._focus_job = self.win.after(500, self._enforce)
+            self._focus_job = self.win.after(5000 if not self.enforce_focus else 500, self._enforce)
         except tk.TclError:
             pass
 

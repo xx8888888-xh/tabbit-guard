@@ -80,13 +80,51 @@ def root_hwnd(widget) -> int:
     return top or hwnd
 
 
-def keep_topmost(hwnd: int) -> None:
+def demote_window(hwnd: int) -> None:
+    """强制取消置顶（HWND_NOTOPMOST）。
+
+    测试阶段不再把界面压在所有程序之上：置顶会挡住用户正常操作、阻断 Alt+Tab。
+    这个函数只做「降级」，任何时候调用都不会重新置顶。
+    """
     import win32con
     import win32gui
 
     try:
-        win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0,
+        win32gui.SetWindowPos(hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0,
                               win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE)
+    except Exception:
+        pass
+
+
+def is_topmost(hwnd: int) -> bool:
+    """窗口当前是否带 WS_EX_TOPMOST（验收断言用：必须为 False）。"""
+    import win32con
+    import win32gui
+
+    try:
+        return bool(win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE) & win32con.WS_EX_TOPMOST)
+    except Exception:
+        return False
+
+
+def flash_taskbar(hwnd: int, count: int = 3) -> None:
+    """任务栏/标题栏闪烁提醒（FLASHW_ALL | FLASHW_TIMERNOFG），**不抢焦点**。
+
+    不置顶之后，提醒靠这条 + 托盘气泡，而不是把窗口拉到最前面。
+    """
+    if not hwnd:
+        return
+    try:
+        import win32con
+        import win32gui
+
+        info = win32gui.FLASHWINFO()
+        info.cbSize = ctypes.sizeof(info)
+        info.hwnd = hwnd
+        info.dwFlags = win32con.FLASHW_ALL | win32con.FLASHW_TIMERNOFG
+        info.uCount = max(1, int(count))
+        info.dwTimeout = 0
+        win32gui.FlashWindowEx(info)
     except Exception:
         pass
 
@@ -121,6 +159,32 @@ def window_alive(hwnd: int) -> bool:
     """窗口还存不存在（用于打断结束后把前台还给原来的全屏窗口）。"""
     try:
         return bool(hwnd) and bool(ctypes.windll.user32.IsWindow(wintypes.HWND(int(hwnd))))
+    except Exception:
+        return False
+
+
+def minimize_window(hwnd: int) -> bool:
+    """把窗口最小化到任务栏（SW_MINIMIZE），**不关闭进程、不销毁窗口**。
+
+    「我去学习」用它把浏览器推到后台：用户再点任务栏/Alt-Tab 打开时，
+    前台判定会重新命中，宿主据此弹出禁看倒计时页。
+    """
+    try:
+        if not hwnd or not window_alive(hwnd):
+            return False
+        ctypes.windll.user32.ShowWindow(wintypes.HWND(int(hwnd)), 6)  # SW_MINIMIZE
+        return True
+    except Exception:
+        return False
+
+
+def restore_window(hwnd: int) -> bool:
+    """从最小化恢复（SW_RESTORE）；开发者退出时把浏览器还原给用户。"""
+    try:
+        if not hwnd or not window_alive(hwnd):
+            return False
+        ctypes.windll.user32.ShowWindow(wintypes.HWND(int(hwnd)), 9)  # SW_RESTORE
+        return True
     except Exception:
         return False
 

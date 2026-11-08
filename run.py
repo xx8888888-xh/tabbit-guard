@@ -235,14 +235,15 @@ RUN_VALUE = "TabbitGuard"
 def _autostart_command() -> str:
     """登录时要执行的命令：冻结版直接用 exe 本体，源码版用 pythonw + run.py。
 
-    统一带 `--hidden`：登录只起守门员常驻托盘，不弹密码窗、不抢浏览器。
+    统一带 `--hidden --auto`：登录只起守门员常驻托盘（不弹密码窗、不抢浏览器），
+    且带上 `--auto` 才能被“开发者退出后禁止自动复活”拦住。
     """
     if getattr(sys, "frozen", False):
-        return f'"{Path(sys.executable)}" --hidden'
+        return f'"{Path(sys.executable)}" --hidden --auto'
     pythonw = ROOT / ".venv" / "Scripts" / "pythonw.exe"
     if not pythonw.exists():
         pythonw = Path(sys.executable).with_name("pythonw.exe")
-    return f'"{pythonw}" "{ROOT / "run.py"}" --hidden'
+    return f'"{pythonw}" "{ROOT / "run.py"}" --hidden --auto'
 
 
 def _autostart(enable: bool) -> int:
@@ -390,6 +391,16 @@ def _run_gui(args) -> int:
         return 0
 
     store = Store(d)
+    if getattr(args, "auto", False):
+        from guard import clock
+        from guard.cooldown import auto_start_blocked, cooldown_view
+
+        snap = store.load_state() or {}
+        if auto_start_blocked(snap, clock.wall_now()):
+            store.log("auto_start_refused", reason=cooldown_view(snap, clock.wall_now())["reason"],
+                      source="autostart")
+            print("守门员被开发者退出，禁止自动复活；需要手动启动 Tabbit Guard。", flush=True)
+            return 0
     problems: list[str] = []
     cfg = load_config(store.config_path, problems)
     if problems:
@@ -450,6 +461,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="run.py", description="Tabbit Guard 观看守门员")
     parser.add_argument("--data-dir", help="自定义数据目录（默认 %%APPDATA%%\\TabbitGuard）")
     parser.add_argument("--hidden", action="store_true", help="只驻留托盘，不打开面板")
+    parser.add_argument("--auto", action="store_true",
+                        help="开机自启/后台拉起用：开发者退出后拒绝自动复活")
     parser.add_argument("--launch-browser", action="store_true",
                         help="先出密码窗，验证通过才拉起浏览器（无参数时默认走这条）")
     parser.add_argument("--degrade", action="store_true",

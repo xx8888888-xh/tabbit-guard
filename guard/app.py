@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import clock
+from .cooldown import ExitReason, classify_quiz_exit, quit_blob, state_blob
 from .config import Config, ConfigWatcher, save_config
 from .detect import Presence, SystemPresenceSource
 from .ipc import ControlServer
@@ -46,6 +47,12 @@ class GuardApp:
         self.overlay_count = 0           # 累计打开次数（验收：每次打断只应 +1）
         self._overlay_building = False   # 后台正在拉起 WebView2 宿主（tick 视为阻塞，避免重复触发）
         self._prev_foreground = 0        # 打断前的前台窗口，收起后还给它
+        self._overlay_kind = ""          # interrupt / lock（锁定期倒计时页）
+        # 去抖：连续 N 个 0.5s 采样同一状态才算数（cfg.focus_debounce_sec，默认 1 秒 = 2 个采样）
+        self._count_streak = 0
+        self._unfocus_streak = 0
+        self._count_ready = False
+        self._lock_shown_left: int | None = None
         self._web_warm: object | None = None
         self._warm_lock = threading.Lock()
         self._warm_started = False
@@ -75,6 +82,11 @@ class GuardApp:
         self._last_theme_check = 0.0
         self._theme_light: bool | None = None
         self.day_window = None
+        # 退出标记：并入每次 _save_state 的 blob，避免被下一次 tick 覆盖掉
+        self.quit_at = 0.0
+        self.quit_reason = ""
+        self.no_auto_resurrect = False
+        self._quit_source = ""
         self.commands: "queue.Queue[dict]" = queue.Queue()
         self.tray = None
         self.panel = None
@@ -107,6 +119,12 @@ class GuardApp:
                       (self.selfcheck or {}).get("summary", "未运行"), getattr(sys, "frozen", False))
         self.store.log("app_start", frozen=bool(getattr(sys, "frozen", False)),
                        panel=bool(with_panel), pid=os.getpid())
+        # 守门员真的起来了（手动启动或冷却到期后的拉起）：清掉上次退出标记。
+        # 不清的话 state.json 里旧的 quit_at 会继续拦住下一次入口。
+        self.quit_at = 0.0
+        self.quit_reason = ""
+        self.no_auto_resurrect = False
+        self._save_state()
         try:
             from .ui.tray import Tray
             self.tray = Tray(self)
@@ -179,7 +197,8 @@ class GuardApp:
                 elif name == "interrupt":
                     self.debug_interrupt()
                 elif name == "overlay_ready":
-                    self._attach_overlay(cmd.get("overlay"), cmd.get("spec") or {}, cmd.get("scene_factory"))
+                    self._attach_overlay(cmd.get("overlay"), cmd.get("spec") or {},
+                                         cmd.get("scene_factory"), cmd.get("kind") or "interrupt")
                 elif name == "quit":
                     self.request_quit("remote")
                 elif name == "power_event" and self.test_mode:
@@ -237,20 +256,40 @@ class GuardApp:
                     self.store.log(kind, **{k: v for k, v in ev.items() if k != "type"})
             except Exception:
                 pass
-            was_blocked = (self.paused or self.suspended or self.overlay is not None
-                           or self.gate_open or self._overlay_building)
+            # 去抖：presence.counts 每 0.5s 采一次，连续 focus_debounce_sec（默认 1.0s = 2 个采样）
+            # 同一状态才切换，避免 Alt-Tab / 切窗口抖动产生秒级碎片账。
+            raw_counts = bool(presence.counts and not self.paused and not self.suspended)
+            need = max(1, int(round(float(self.cfg.focus_debounce_sec) / (TICK_MS / 1000.0))))
+            if raw_counts:
+                self._count_streak += 1
+                self._unfocus_streak = 0
+            else:
+                self._unfocus_streak += 1
+                self._count_streak = 0
+            if self._count_ready:
+                if self._unfocus_streak >= need:
+                    self._count_ready = False
+                    self.store.log("count_pause", after_unfocused=need)
+            elif self._count_streak >= need:
+                self._count_ready = True
+                self.store.log("count_resume", after_focused=need)
+
+            lock_layer = self.machine.phase == Phase.LOCKED
+            # 锁定期倒计时页不算“挡着计时”：锁定期按真实时间倒数，关掉页面也不会偷时间
+            was_blocked = (self.paused or self.suspended or self.gate_open or self._overlay_building
+                           or (self.overlay is not None and not lock_layer))
             if was_blocked:
                 # 界面挡着/系统暂停的这段时间本来就不计时：动作生效前先封账，
                 # 免得“关闭界面那一下”的卡顿把刚授予的延长/新阶段吃掉。
                 self.machine.skip_until(now)
             self._drain_overlay_actions()
-            blocked = (self.paused or self.suspended or self.overlay is not None
-                       or self.gate_open or self._overlay_building)
+            blocked = (self.paused or self.suspended or self.gate_open or self._overlay_building
+                       or (self.overlay is not None and not lock_layer))
             if lag >= 1.5:
                 # 主线程被短时卡住（冷启动/系统繁忙）：记下来，排查“打断晚到几秒”只靠这个
                 self.store.log("tick_lag", seconds=round(lag, 2), phase=self.machine.phase.value,
                                blocked=blocked)
-            res = self.machine.tick(now, presence.counts and not self.paused and not self.suspended, blocked)
+            res = self.machine.tick(now, self._count_ready and not self.paused and not self.suspended, blocked)
 
             if res.watched_delta > 0:
                 self._pending_watch += res.watched_delta
@@ -264,8 +303,26 @@ class GuardApp:
                     self.store.log("session_end", seconds=round(self.machine.session_watched, 1))
                 elif evt == "interrupt":
                     self.show_interrupt()
+                elif evt == "lock_end":
+                    self._finish_lock_period()
                 elif evt == "session_resume":
                     self.store.log("session_resume")
+
+            # 锁定期内用户点开浏览器（前台 + 活跃）→ 立刻挡住，给倒计时/续期页。
+            # 已经显示时按整秒刷新剩余时间；倒计时归零由 lock_end 收层。
+            if self.machine.phase == Phase.LOCKED:
+                if self.overlay is not None and self._overlay_kind == "lock":
+                    left = int(self.machine.lock_left)
+                    if left != getattr(self, "_lock_shown_left", None):
+                        self._lock_shown_left = left
+                        if hasattr(self.overlay, "update_spec"):
+                            try:
+                                self.overlay.update_spec(self.lock_spec())
+                            except Exception:
+                                pass
+                elif (presence.foreground and presence.active and not self.gate_open
+                      and not self._overlay_building):
+                    self.show_lock()
 
             # 提前 45s 预热（真机：到点前 45s 拉起 WebView2，正常 1–3s 完成；机器繁忙时也能赶在
             # 打断前就绪，避免到点时主线程被冷启动卡住）。不在计时/无 Tabbit 时预热，收起即销毁。
@@ -364,10 +421,10 @@ class GuardApp:
                     pass
 
     def _save_state(self) -> None:
-        self.store.save_state({
-            "saved_epoch": clock.wall_now(),
-            "machine": self.machine.snapshot(),
-        })
+        # 退出字段必须每次随整体 blob 一起写入：只写一次会被下一次 tick 覆盖（刚退就能复活）
+        self.store.save_state(state_blob(
+            clock.wall_now(), self.machine.snapshot(),
+            self.quit_at, self.quit_reason, self.no_auto_resurrect))
 
     def _drain_overlay_actions(self) -> None:
         """把全屏层里的真实点击/答案取回来执行（三条退出旁路都只能在这里被放行）。"""
@@ -379,6 +436,17 @@ class GuardApp:
                     self.on_overlay_action(str(ev.get("key", "")))
                 elif kind == "answers":
                     self.on_quiz_answers(ev.get("answers") or {})
+                elif kind == "quizCancel":
+                    # 三问里的叉/Esc：只收起三问，宿主与计时状态都不变
+                    self.store.log("quiz_cancel", reason=str(ev.get("reason") or "x"))
+                elif kind == "dismiss":
+                    # 叉 / Esc：真正关掉弹层；锁定期与打断界面不会因此变成“放行”
+                    self.dismiss_overlay(str(ev.get("reason") or "x"))
+                elif kind == "devExit":
+                    self.dev_exit("button")
+                elif kind == "hide":
+                    self.store.log("overlay_hidden", mode=self._overlay_kind or "")
+                    self.close_overlay(restore_focus=False)
                 elif kind == "native_close_blocked":
                     self.store.log("close_blocked", reason="native_window_close", target="overlay")
                 if self.overlay is not ov:
@@ -446,6 +514,7 @@ class GuardApp:
         from . import winutil
 
         self._prev_foreground = winutil.foreground_hwnd()
+        self._overlay_kind = "interrupt"
         # WebView2 宿主的创建/首帧可能要几秒（冷启动），不能在 Tk 主线程上等：
         # 否则 tick 停摆、状态查询变慢，甚至打断层迟迟不出现。放后台线程，好了再回主线程挂上。
         # tk 兜底后端创建极快，仍然同步走主线程（Tk 控件只能在主线程建）。
@@ -453,22 +522,24 @@ class GuardApp:
             self._overlay_building = True
             import threading
 
-            threading.Thread(target=self._build_web_overlay, args=(spec, scene_factory), daemon=True).start()
+            threading.Thread(target=self._build_web_overlay, args=(spec, scene_factory, "interrupt"),
+                             daemon=True).start()
         else:
             self.overlay = create_overlay(self.root, scene_factory, self.on_overlay_action, self.cfg, spec,
                                           on_fallback=self._overlay_fallback)
             self._finish_interrupt()
 
-    def _build_web_overlay(self, spec: dict, scene_factory) -> None:
+    def _build_web_overlay(self, spec: dict, scene_factory, kind: str = "interrupt") -> None:
         """后台线程：拿预热宿主或冷启动 WebView2，成功后经命令队列回主线程挂接。"""
         ov = None
         try:
             ov = self._take_overlay(spec, scene_factory)
         except Exception:
             ov = None
-        self.commands.put({"cmd": "overlay_ready", "overlay": ov, "spec": spec, "scene_factory": scene_factory})
+        self.commands.put({"cmd": "overlay_ready", "overlay": ov, "spec": spec,
+                           "scene_factory": scene_factory, "kind": kind})
 
-    def _attach_overlay(self, ov, spec: dict, scene_factory) -> None:
+    def _attach_overlay(self, ov, spec: dict, scene_factory, kind: str = "interrupt") -> None:
         self._overlay_building = False
         # 后台建层期间用户可能已经点了退出/三问（overlay_ready 迟到）：
         # 这时再挂上去会把全屏层压在三问界面上，后面的 tick 又被它挡住。
@@ -497,7 +568,11 @@ class GuardApp:
                 self._notify("打断界面没能打开", "已恢复计时，稍后会再提醒")
                 return
         self.overlay = ov
-        self._finish_interrupt()
+        self._overlay_kind = kind
+        if kind == "lock":
+            self._finish_lock()
+        else:
+            self._finish_interrupt()
 
     def _finish_interrupt(self) -> None:
         self.overlay_count += 1
@@ -505,6 +580,22 @@ class GuardApp:
                       "web" if getattr(self.overlay, "last_info", None) else "tk")
         self._notify("该休息啦～", f"你在 Tabbit 里已经待了 {human_duration(self.machine.session_watched)}")
         self._capture_interrupt_shot()
+
+    def _finish_lock(self) -> None:
+        """锁定期倒计时页：只记日志（不弹通知、不截“打断”图）。"""
+        self._lock_shown_left = int(self.machine.lock_left)
+        self.log.info("锁定期页面：剩余 %.0fs，可续 %.0fs", self.machine.lock_left,
+                      self.machine.remaining_cycle_allowance())
+        self.store.log("lock_layer_shown", lock_left=round(self.machine.lock_left, 1),
+                       allowance=round(self.machine.remaining_cycle_allowance(), 1))
+
+    def _finish_lock_period(self) -> None:
+        """5 分钟禁看期结束：如果倒计时页还开着，收层并把浏览器还给用户。"""
+        self._lock_shown_left = None
+        if self.overlay is not None and self._overlay_kind == "lock":
+            self.close_overlay(restore_focus=False)
+            self._restore_browser("lock_end")
+        self.store.log("lock_end", phase=self.machine.phase.value)
 
     def _overlay_fallback(self, reason: str) -> None:
         """界面降级（WebView2 起不来/页面不认账）→ 事件 + guard.log 都要留原因。"""
@@ -608,7 +699,79 @@ class GuardApp:
             "remainingSeconds": None,
             "background": self.cfg.background_image or "",
             "blur": float(self.cfg.background_blur),
+            "mode": "interrupt",
+            "devExit": bool(getattr(self.cfg, "dev_exit", True)),
+            "state": self.machine.state_code(),
         }
+
+    def lock_spec(self) -> dict:
+        """锁定期倒计时页：剩余禁看秒数 + 本周期还能续的分钟数（额度用完则空）。"""
+        summary = self.store.summary()
+        scale = max(1e-9, float(self.cfg.time_scale))
+        cap_min = int(self.machine.remaining_cycle_allowance() / (60.0 * scale))
+        options = [int(m) for m in self.cfg.extend_options if 1 <= int(m) <= cap_min] if cap_min >= 1 else []
+        return {
+            "theme": self.cfg.theme if self.cfg.theme in ("cream", "night", "sticker") else "cream",
+            "title": "现在还不能看",
+            "minutes": 0,
+            "session": max(1, summary.interrupts),
+            "stats": {"count": summary.interrupts, "minutes": max(0, int(summary.watched_sec // 60))},
+            "extendOptions": options,
+            "remainingSeconds": round(max(0.0, self.machine.lock_left), 1),
+            "background": self.cfg.background_image or "",
+            "blur": float(self.cfg.background_blur),
+            "mode": "lock",
+            "devExit": bool(getattr(self.cfg, "dev_exit", True)),
+            "state": self.machine.state_code(),
+        }
+
+    def show_lock(self) -> None:
+        """用户在锁定期里点开浏览器 → 全屏倒计时页（挡住内容，只能续期或关掉这页）。"""
+        if self._quitting or self.gate_open or self.overlay is not None or self._overlay_building:
+            return
+        if self.machine.phase != Phase.LOCKED:
+            return
+        spec = self.lock_spec()
+        allowance = self.machine.remaining_cycle_allowance()
+        body = ["你刚点了「我去学习」，这 5 分钟内不能再看。",
+                "想继续？可以续期，但每个 20 分钟周期最多只能续 5 分钟。"]
+        if allowance <= 0.5:
+            body = ["这 5 分钟还没结束，而且本周期能续的额度已经用完了。",
+                    "点右上角叉或按 Esc 关掉这页，等倒计时结束再回来。"]
+        options = spec["extendOptions"]
+
+        def scene_factory():
+            (vw, vh) = art_size_for_screen()
+            return build_interrupt_scene(
+                (vw, vh),
+                session_text=human_duration(self.machine.lock_left),
+                today_text=self.store.summary().watched_text,
+                today_interrupts=self.store.summary().interrupts,
+                today_extends=self.store.summary().extends,
+                grace_min=self.cfg.grace_min,
+                extend_options=options,
+                background=self.cfg.background_image,
+                headline="现在还不能看",
+                body_lines=body,
+                foot_line="这页可以关：点叉或按 Esc 关掉，但浏览器仍然是锁着的",
+                dev_exit=bool(getattr(self.cfg, "dev_exit", True)),
+                mode="lock",
+            )
+
+        self._prev_foreground = 0
+        self._overlay_kind = "lock"
+        self.store.log("lock_layer_request", lock_left=round(self.machine.lock_left, 1),
+                       allowance=round(allowance, 1), options=options)
+        if getattr(self.cfg, "overlay_backend", "web") == "web":
+            self._overlay_building = True
+            import threading
+
+            threading.Thread(target=self._build_web_overlay, args=(spec, scene_factory, "lock"),
+                             daemon=True).start()
+        else:
+            self.overlay = create_overlay(self.root, scene_factory, self.on_overlay_action, self.cfg, spec,
+                                          on_fallback=self._overlay_fallback)
+            self._finish_lock()
 
     def choose_background(self) -> None:
         """托盘/面板共用：系统文件对话框选图 → 复制进数据目录 → 写配置并立即套用。"""
@@ -640,24 +803,109 @@ class GuardApp:
 
     def on_overlay_action(self, key: str) -> None:
         if key == "extend_grace":
-            self.do_extend(self.cfg.grace_min, kind="grace")
+            if self.machine.phase == Phase.LOCKED:
+                self.do_renew(self.cfg.grace_min, kind="grace")
+            else:
+                self.do_extend(self.cfg.grace_min, kind="grace")
         elif key.startswith("extend:"):
             minutes = float(key.split(":", 1)[1])
-            # 三问答完但结论不够好 → 页面给“再给我 5 分钟”，单独记 kind 便于回看
-            persuaded = bool(self.quiz_answers) and not self.quiz_is_good()
-            self.do_extend(minutes, kind="persuaded" if persuaded else "custom")
+            if self.machine.phase == Phase.LOCKED:
+                self.do_renew(minutes, kind="lock")
+            else:
+                # 三问答完但结论不够好 → 页面给“再给我 5 分钟”，单独记 kind 便于回看
+                persuaded = bool(self.quiz_answers) and not self.quiz_is_good()
+                self.do_extend(minutes, kind="persuaded" if persuaded else "custom")
         elif key == "study":
-            self.machine.resolve_study()
-            self.store.log("study", session_seconds=round(self.machine.session_watched, 1))
-            self.close_overlay()
-            self._flush_watch()
-            self._notify("去学习啦", "加油，回来再看会更清醒～")
+            self.study_flow()
+        elif key == "dev_exit":
+            self.dev_exit("button")
+        elif key == "dismiss":
+            self.dismiss_overlay("x")
         elif key == "quit":
             if self._overlay_backend() == "web":
                 # HTML 三问：先收答案，再等“真的关掉”的 close
                 self.on_quiz_close()
             else:
                 self.request_quit("overlay")
+
+    # ------------------------------------------------- 最小化 / 恢复浏览器
+    def _browser_hwnd(self) -> int:
+        """可用于最小化/恢复的浏览器根窗口：本轮探测结果优先，其次打断前的前台窗口。"""
+        from . import winutil
+
+        hw = int(getattr(self._last_status, "window_hwnd", 0) or 0)
+        if hw and winutil.window_alive(hw):
+            return hw
+        prev = int(self._prev_foreground or 0)
+        return prev if winutil.window_alive(prev) else hw
+
+    def _minimize_browser(self, reason: str) -> bool:
+        from . import winutil
+
+        hw = self._browser_hwnd()
+        ok = winutil.minimize_window(hw) if hw else False
+        self.store.log("browser_minimize", hwnd=hw, ok=ok, reason=reason)
+        return ok
+
+    def _restore_browser(self, reason: str) -> bool:
+        from . import winutil
+
+        hw = self._browser_hwnd()
+        if not hw:
+            self.store.log("browser_restore", hwnd=0, ok=False, reason=reason)
+            return False
+        restored = winutil.restore_window(hw)
+        winutil.force_foreground(hw)
+        self.store.log("browser_restore", hwnd=hw, ok=restored, reason=reason)
+        return restored
+
+    def study_flow(self, reason: str = "study") -> None:
+        """点「我去学习」：浏览器最小化（不关闭）+ 进 5 分钟禁看期。"""
+        if self.machine.phase != Phase.INTERRUPT:
+            self.store.log("study_ignored", phase=self.machine.phase.value, reason=reason)
+            return
+        self.machine.resolve_study()
+        self.store.log("study", session_seconds=round(self.machine.session_watched, 1),
+                       lock_seconds=round(self.machine.lock_left, 1), reason=reason)
+        self._minimize_browser(reason)
+        # 不把前台还回去：浏览器已经最小化，焦点留在任务栏
+        self.close_overlay(restore_focus=False)
+        self._flush_watch()
+        self._notify("去学习啦", "加油，回来再看会更清醒～")
+
+    def dismiss_overlay(self, reason: str = "x") -> None:
+        """叉 / Esc：关掉弹层。锁定期与打断界面都**不会**因此变成“可继续看”。
+
+        - 锁定期：浏览器继续最小化，倒计时照常走；
+        - 打断界面：按“我去学习”处理（最小化 + 5 分钟锁定），避免关掉弹窗就绕过。
+        """
+        state = self.machine.state_code()
+        mode = self._overlay_kind or ("lock" if self.machine.phase == Phase.LOCKED else "interrupt")
+        self.store.log("dismiss", reason=reason, mode=mode, state=state,
+                       phase=self.machine.phase.value)
+        if self.machine.phase == Phase.LOCKED:
+            self._minimize_browser(f"dismiss_{reason}")
+            self.close_overlay(restore_focus=False)
+        elif self.machine.phase == Phase.INTERRUPT:
+            self.study_flow(reason=f"dismiss_{reason}")
+        else:
+            self.close_overlay(restore_focus=False)
+        self._save_state()
+
+    def dev_exit(self, source: str = "button") -> None:
+        """开发者退出：绕过锁定/倒计时，结束守门进程并把浏览器恢复可用。
+
+        受 `cfg.dev_exit` 开关约束（默认开）；关掉后按钮不渲染，这里也直接拒绝执行。
+        """
+        if not bool(getattr(self.cfg, "dev_exit", True)):
+            self.store.log("dev_exit_ignored", source=source, reason="disabled")
+            return
+        self.store.log("dev_exit", source=source, state=self.machine.state_code(),
+                       phase=self.machine.phase.value,
+                       lock_left=round(self.machine.lock_left, 1),
+                       extend_left=round(self.machine.extra_left, 1))
+        self._restore_browser("dev_exit")
+        self.finish_quit(reason=ExitReason.DEV)
 
     # --------------------------------------------------------- 三问（HTML 层）
     def quiz_is_good(self) -> bool:
@@ -730,6 +978,7 @@ class GuardApp:
         if ov is None:
             return
         self.overlay = None
+        self._overlay_kind = ""
         try:
             ov.close()
             if wait and hasattr(ov, "wait_exit"):
@@ -765,17 +1014,56 @@ class GuardApp:
 
     def do_extend(self, minutes: float, kind: str = "custom") -> None:
         sec = self.machine.resolve_extend(minutes, scale=self.cfg.time_scale)
-        self.store.log("extend", minutes=round(minutes, 1), kind=kind, granted_seconds=round(sec, 1))
+        if sec <= 0:
+            # 本周期 5 分钟额度已用完：不关层、不记录“已延长”，只留拒绝原因
+            self.store.log("extend_denied", minutes=round(minutes, 1), kind=kind,
+                           cycle_used=round(self.machine.cycle_used, 1))
+            return
+        self.store.log("extend", minutes=round(minutes, 1), kind=kind, granted_seconds=round(sec, 1),
+                       cycle_used=round(self.machine.cycle_used, 1), at=clock.wall_now())
         day = self.store.summary()
         # 延长记录同样写进 quiz/*.jsonl，托盘日汇总只读这一处
         self.store.record_quiz({
             "record": "extend",
             "minutes": round(minutes, 1),
             "extend_kind": kind,
+            "granted_seconds": round(sec, 1),
+            "cycle_used_seconds": round(self.machine.cycle_used, 1),
             "today_watched_seconds": round(day.watched_sec + self._pending_watch, 1),
         })
         self.close_overlay()
         self._notify(f"再看 {int(minutes)} 分钟", "到点我会再来叫你～")
+        self._save_state()
+
+    def do_renew(self, minutes: float, kind: str = "lock") -> None:
+        """锁定期续期：每次落记录（时间 / 续多久 / 本周期累计用掉多少），额度用完就没第二次。"""
+        if self.machine.phase != Phase.LOCKED:
+            self.store.log("renew_ignored", phase=self.machine.phase.value, kind=kind)
+            return
+        grant = self.machine.renew_from_lock(minutes, scale=self.cfg.time_scale)
+        if grant <= 0:
+            self.store.log("renew_denied", minutes=round(minutes, 1), kind=kind,
+                           cycle_used=round(self.machine.cycle_used, 1))
+            # 留在锁定期页上，把可选按钮刷新成“无可续额度”
+            if self.overlay is not None and hasattr(self.overlay, "update_spec"):
+                try:
+                    self.overlay.update_spec(self.lock_spec())
+                except Exception:
+                    pass
+            return
+        self.store.log("renew", minutes=round(minutes, 1), kind=kind, granted_seconds=round(grant, 1),
+                       cycle_used=round(self.machine.cycle_used, 1), renewals=self.machine.renewals,
+                       at=clock.wall_now())
+        day = self.store.summary()
+        self.store.record_quiz({
+            "record": "renew",
+            "minutes": round(minutes, 1),
+            "renew_kind": kind,
+            "granted_seconds": round(grant, 1),
+            "cycle_used_seconds": round(self.machine.cycle_used, 1),
+            "today_watched_seconds": round(day.watched_sec + self._pending_watch, 1),
+        })
+        self.close_overlay()
         self._save_state()
 
     # ----------------------------------------------------------------- 退出三问
@@ -784,6 +1072,7 @@ class GuardApp:
             return
         if self.gate_open:
             return
+        self._quit_source = str(source or "unknown")
         self._gate_return_to_overlay = self.overlay is not None
         self.close_overlay(restore_focus=False)  # 三问界面马上接管前台
         self.gate.reset()
@@ -839,17 +1128,33 @@ class GuardApp:
             self.gate_window = None
         self.gate_open = False
 
-    def finish_quit(self) -> None:
-        """三问答完才走到这里：落盘答案 + 结算 -> 真正退出。"""
+    def finish_quit(self, reason: ExitReason | None = None) -> None:
+        """三问答完才走到这里：落盘答案 + 结算 -> 真正退出。
+
+        `reason` 决定冷却分流；不传时按退出来源 + 当前状态归类（三问退出）。
+        """
         print("[quit] 开始退出收尾", file=sys.stderr, flush=True)
+        if reason is None:
+            reason = classify_quiz_exit(self._quit_source, self.machine.state_code())
+        blob = quit_blob(reason, clock.wall_now())
+        self.quit_at = float(blob["quit_at"])
+        self.quit_reason = str(blob["quit_reason"])
+        self.no_auto_resurrect = bool(blob["no_auto_resurrect"])
+        self.store.log("quit_reason", reason=self.quit_reason, quit_at=self.quit_at,
+                       no_auto_resurrect=self.no_auto_resurrect,
+                       source=self._quit_source or "unknown")
         if not self._quiz_recorded:
             for rec in self.gate.records():
                 self.store.log("answer", **rec)
         self._flush_watch()
         summary = self.store.summary()
-        self.store.log("quit", today_watched=round(summary.watched_sec, 1), interrupts=summary.interrupts, extends=summary.extends)
-        self.log.info("退出：今日观看 %.0fs，打断 %d 次，延长 %d 次", summary.watched_sec,
-                      summary.interrupts, summary.extends)
+        self.store.log("quit", today_watched=round(summary.watched_sec, 1), interrupts=summary.interrupts, extends=summary.extends,
+                       reason=self.quit_reason, quit_at=self.quit_at)
+        # 只做统计说明，不作为退出条件：触发口径是 60 分钟滑动窗口（>1200s）
+        self.log.info("退出：滑动窗口内观看 %.0fs（仅统计，不作为退出条件），本次会话 %.0fs，"
+                      "打断 %d 次，延长 %d 次，原因=%s",
+                      self.machine.window_watched(), self.machine.session_watched,
+                      summary.interrupts, summary.extends, self.quit_reason)
         self._save_state()
         # 兜底：数据已全部落盘，之后任何一步卡住都强行在 8 秒内结束进程
         self._hard_exit_guard(8.0)
@@ -1021,13 +1326,28 @@ class GuardApp:
                        "listener": bool(self.power_listener and self.power_listener.alive()),
                        "simulated_pause": self.paused},
             "presence": {"detected": p.detected, "counts": p.counts, "running": p.running, "windows": p.window_count,
-                         "minimized": p.all_minimized, "pids": list(p.pids), "title": p.title, "reason": p.reason},
-            "machine": {"phase": self.machine.phase.value, "session_seconds": round(self.machine.session_watched, 1),
-                        "since_break": round(self.machine.watched, 1), "extra_left": round(self.machine.extra_left, 1),
+                         "minimized": p.all_minimized, "pids": list(p.pids), "title": p.title, "reason": p.reason,
+                         "foreground": p.foreground, "idle_sec": round(p.idle_sec, 1), "active": p.active,
+                         "window_hwnd": p.window_hwnd, "debounced_counts": self._count_ready},
+            "machine": {"phase": self.machine.phase.value, "state": self.machine.state_code(),
+                        "session_seconds": round(self.machine.session_watched, 1),
+                        "since_break": round(self.machine.watched, 1),
+                        "window_watched": round(self.machine.window_watched(), 1),
+                        "window_seconds": round(self.machine.cfg.window_sec, 1),
+                        "extra_left": round(self.machine.extra_left, 1),
+                        "lock_left": round(self.machine.lock_left, 1),
+                        "cycle_used": round(self.machine.cycle_used, 1),
+                        "cycle_cap": round(self.machine.cfg.cycle_cap_sec, 1),
+                        "renewals": self.machine.renewals,
+                        "overlay_kind": self._overlay_kind,
                         "next_interrupt_in": None if self.machine.next_interrupt_in() is None else round(self.machine.next_interrupt_in(), 1)},
             "today": s.to_dict(),
             "config": {"interval_min": self.cfg.interval_min, "grace_min": self.cfg.grace_min,
                        "count_when_minimized": self.cfg.count_when_minimized, "time_scale": self.cfg.time_scale,
+                       "window_min": self.cfg.window_min, "lock_min": self.cfg.lock_min,
+                       "cycle_extend_min": self.cfg.cycle_extend_min, "idle_max_sec": self.cfg.idle_max_sec,
+                       "media_exempt": self.cfg.media_exempt,
+                       "focus_debounce_sec": self.cfg.focus_debounce_sec, "dev_exit": self.cfg.dev_exit,
                        "interval_seconds": round(self.cfg.interval_sec, 1),
                        "background": self.cfg.background_image},
             "gate": {"answered": dict(self.gate.answers), "complete": self.gate.is_complete},

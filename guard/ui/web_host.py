@@ -52,9 +52,11 @@ def _open_streams():
 _STDIN, _STDOUT, _STDERR = _open_streams()
 
 _user32 = ctypes.WinDLL("user32", use_last_error=True)
-HWND_TOPMOST = ctypes.c_void_p(-1)
+HWND_NOTOPMOST = ctypes.c_void_p(-2)
 SWP_SHOWWINDOW = 0x0040
 SWP_NOACTIVATE = 0x0010
+FLASHW_ALL = 0x0003
+FLASHW_TIMERNOFG = 0x0000000C
 GA_ROOT = 2
 SW_HIDE = 0
 SW_SHOW = 5
@@ -108,6 +110,71 @@ CLICK_JS = """
 """
 
 STATE_JS = "JSON.stringify(window.GuardScreen ? window.GuardScreen.getState() : {});"
+
+# 渲染自检探针：字体是否真的加载、已知中文串的字形墨量/是否 tofu、
+# DPI 与视口尺寸是否和请求的 bounds 一致。全屏与窗口两种尺寸各跑一遍。
+PROBE_JS = """JSON.stringify((function(){
+  var out = {ok: true};
+  try {
+    out.status = document.fonts.status;
+    var fams = [];
+    try { document.fonts.forEach(function(f){ fams.push([f.family, f.status]); }); } catch (e) {}
+    out.fonts = fams;
+    out.checks = {
+      noto: document.fonts.check('32px "Noto Guard"'),
+      smiley: document.fonts.check('32px "Smiley Guard"'),
+      yahei: document.fonts.check('32px "Microsoft YaHei UI"')
+    };
+    out.dpr = window.devicePixelRatio || 1;
+    out.iw = window.innerWidth; out.ih = window.innerHeight;
+    out.screenW = screen.width; out.screenH = screen.height;
+    var el = document.getElementById('title');
+    var font = '';
+    var size = 64;
+    if (el) {
+      var cs = getComputedStyle(el);
+      out.title = {text: el.textContent, family: cs.fontFamily, size: cs.fontSize,
+                   w: el.getBoundingClientRect().width, h: el.getBoundingClientRect().height};
+      font = cs.font || '';
+      var n = parseFloat(cs.fontSize); if (n > 8) size = n;
+    }
+    if (!font) font = size + 'px "Noto Guard", "Microsoft YaHei UI", sans-serif';
+    var probe = '先停中文字';
+    var c = document.createElement('canvas');
+    var ctx = c.getContext('2d');
+    ctx.font = font;
+    var wpx = Math.max(1, Math.ceil(ctx.measureText(probe).width || size * probe.length));
+    var hpx = Math.max(1, Math.ceil(size * 1.8));
+    c.width = wpx; c.height = hpx;
+    ctx = c.getContext('2d');
+    ctx.font = font; ctx.fillStyle = '#ffffff'; ctx.textBaseline = 'top';
+    ctx.fillText(probe, 0, 0);
+    var data = ctx.getImageData(0, 0, c.width, c.height).data;
+    var per = c.width / probe.length;
+    var tiles = [];
+    for (var i = 0; i < probe.length; i++) {
+      var x0 = Math.floor(i * per), x1 = Math.ceil((i + 1) * per);
+      var sum = 0, cnt = 0;
+      for (var y = 0; y < c.height; y += 2) {
+        for (var x = x0; x < x1; x++) {
+          var a = data[(y * c.width + x) * 4 + 3];
+          if (a > 0) { sum += a; cnt++; }
+        }
+      }
+      tiles.push({sum: sum, cnt: cnt});
+    }
+    var blank = true;
+    for (var k = 0; k < tiles.length; k++) { if (tiles[k].cnt > 0) { blank = false; } }
+    var identical = true;
+    var first = JSON.stringify(tiles[0]);
+    for (var j = 1; j < tiles.length; j++) {
+      if (JSON.stringify(tiles[j]) !== first) { identical = false; }
+    }
+    out.probe = {chars: probe, font: font, ink: tiles.map(function(t){return t.sum;}),
+                 blank: blank, identical: identical, w: c.width, h: c.height};
+  } catch (e) { out.ok = false; out.err = String(e); }
+  return out;
+})());"""
 
 # 用于验收“多屏/DPI”：physical 窗口矩形 vs CSS 视口，二者比值即真实缩放。
 METRICS_JS = """JSON.stringify({
@@ -180,9 +247,10 @@ class Bridge:
 
 
 class Host:
-    def __init__(self, html: Path, bounds: tuple[int, int, int, int]) -> None:
+    def __init__(self, html: Path, bounds: tuple[int, int, int, int], probe: bool = False) -> None:
         self.html = html
         self.bounds = bounds
+        self.probe = probe
         self.window = None
         self.hwnd = 0
         self.bridge = Bridge()
@@ -192,6 +260,8 @@ class Host:
         self._allow_close = False
         self._visible = False
         self.title = "TabbitGuardOverlay"
+        # 测试阶段：不置顶、不抢焦点。需要时用环境变量临时打开（给旧验收用例留口子）
+        self.on_top = os.environ.get("TABBIT_GUARD_ON_TOP") == "1"
 
     # ------------------------------------------------------------------ 生命周期
     def start(self) -> None:
@@ -200,8 +270,8 @@ class Host:
         log(f"start: html={self.html} bounds={self.bounds}")
         self.window = webview.create_window(
             self.title, url, x=vx, y=vy, width=vw, height=vh,
-            frameless=True, easy_drag=False, on_top=True, resizable=False,
-            focus=True, background_color="#000000", text_select=False,
+            frameless=True, easy_drag=False, on_top=self.on_top, resizable=False,
+            focus=self.on_top, background_color="#000000", text_select=False,
             hidden=True, js_api=self.bridge,
         )
         # 拦截 Alt+F4 / window.close 等“关窗=逃跑”的旁路：只能由主程序用 close 命令销毁
@@ -230,7 +300,41 @@ class Host:
         self._ready.set()
         log(f"ready: hwnd={self.hwnd} webview2={_runtime_version()}")
         emit(event="ready", webview2=_runtime_version(), hwnd=self.hwnd)
+        if self.probe:
+            threading.Thread(target=self._probe_worker, daemon=True).start()
+            return
         threading.Thread(target=self._enforce_loop, daemon=True).start()
+
+    def _probe_worker(self) -> None:
+        """自检：真的把首屏显示出来，用首屏同一个字体栈画一段中文，再取字形证据。"""
+        try:
+            spec = {
+                "theme": "cream", "title": "先停一下下吧～", "minutes": 5, "session": 1,
+                "stats": {"count": 1, "minutes": 0}, "extendOptions": [1, 2, 3, 4, 5],
+                "remainingSeconds": None, "background": "", "blur": 6.0,
+                "mode": "interrupt", "devExit": True, "state": "NORMAL",
+            }
+            self.window.evaluate_js(
+                "document.documentElement.classList.remove('guard-paused');"
+                "GuardScreen.update(%s); GuardScreen.show();" % json.dumps(spec))
+            self._visible = True
+            self.window.show()
+            self._pin()
+            # 等字体加载与首帧绘制（全屏尺寸下合成器更慢，给 2.5 秒）
+            time.sleep(2.5)
+            raw = self.window.evaluate_js(PROBE_JS)
+            result = json.loads(raw) if raw else {"ok": False, "err": "empty"}
+            result["bounds"] = list(self.bounds)
+            result["hwnd"] = self.hwnd
+            result["rect"] = rect_of(self.hwnd) if self.hwnd else [0, 0, 0, 0]
+            result["topmost"] = is_topmost(self.hwnd) if self.hwnd else False
+            result["webview2"] = _runtime_version()
+            emit(event="probe", result=result)
+        except Exception as exc:
+            emit(event="probe", result={"ok": False, "err": f"{type(exc).__name__}: {exc}",
+                                        "bounds": list(self.bounds)})
+        time.sleep(0.3)
+        self._shutdown()
 
     def _on_native_close(self) -> bool:
         """返回 False 取消关闭。Alt+F4 只会在日志里留证，不会绕过三问。"""
@@ -246,8 +350,25 @@ class Host:
         if not self.hwnd:
             return
         vx, vy, vw, vh = self.bounds
-        _user32.SetWindowPos(wt.HWND(self.hwnd), HWND_TOPMOST, vx, vy, vw, vh,
+        # 定位并强制取消置顶（HWND_NOTOPMOST）：即使 pywebview 建窗时带了 topmost，
+        # 这里也把它降回普通层叠窗口，Alt+Tab / 任务栏都能正常越过它。
+        _user32.SetWindowPos(wt.HWND(self.hwnd), HWND_NOTOPMOST, vx, vy, vw, vh,
                              SWP_SHOWWINDOW | SWP_NOACTIVATE)
+
+    def _flash(self) -> None:
+        """任务栏/标题栏闪烁提醒，不抢焦点。"""
+        if not self.hwnd:
+            return
+        try:
+            info = wt.FLASHWINFO()
+            info.cbSize = ctypes.sizeof(info)
+            info.hwnd = self.hwnd
+            info.dwFlags = FLASHW_ALL | FLASHW_TIMERNOFG
+            info.uCount = 3
+            info.dwTimeout = 0
+            _user32.FlashWindowEx(ctypes.byref(info))
+        except Exception:
+            pass
 
     def _enforce_loop(self) -> None:
         last_fg: bool | None = None
@@ -255,12 +376,12 @@ class Host:
             if self._visible:
                 try:
                     self._pin()
-                    if _user32.GetForegroundWindow() != self.hwnd:
-                        from guard import winutil
+                    if self.on_top:
+                        if _user32.GetForegroundWindow() != self.hwnd:
+                            from guard import winutil
 
-                        winutil.force_foreground(self.hwnd)
-                    # 唤醒后 Windows 可能短暂拒绝前台切换，这里每秒重试；
-                    # 状态变化就回一条 info，主程序据此更新 overlay_window（验收也读它）
+                            winutil.force_foreground(self.hwnd)
+                    # 非置顶路径：每秒只做“降级 + 读状态”，绝不抢前台
                     fg = _user32.GetForegroundWindow() == self.hwnd
                     if last_fg is None or fg != last_fg:
                         last_fg = fg
@@ -323,13 +444,15 @@ class Host:
             log("show: window.show done")
             time.sleep(0.15)
             self._pin()
-            try:
-                from guard import winutil
+            if self.on_top:
+                try:
+                    from guard import winutil
 
-                winutil.force_foreground(self.hwnd)
-            except Exception:
-                pass
-            log("show: foreground done")
+                    winutil.force_foreground(self.hwnd)
+                except Exception:
+                    pass
+            log("show: pinned(non-topmost)" + (" foreground" if self.on_top else ""))
+            self._flash()
             emit(event="shown", hwnd=self.hwnd, rect=rect_of(self.hwnd),
                  topmost=is_topmost(self.hwnd),
                  foreground=_user32.GetForegroundWindow() == self.hwnd, bounds=list(self.bounds))
@@ -359,6 +482,14 @@ class Host:
             emit(event="state", state=json.loads(raw) if raw else {})
         elif name == "metrics":
             emit(event="metrics", metrics=self._metrics())
+        elif name == "eval":
+            # 诊断/自检用：执行一段脚本并把返回值回传（script 必须是纯 ASCII 的表达式）
+            raw = self.window.evaluate_js(str(cmd.get("script", "")))
+            try:
+                data = json.loads(raw) if isinstance(raw, str) and raw else raw
+            except Exception:
+                data = raw
+            emit(event="eval", tag=cmd.get("want"), data=data)
         elif name == "rect":
             # 验收用：返回页面元素在 CSS 坐标系里的矩形（配合鼠标真点击做“按钮可点”断言）
             sel = str(cmd.get("selector", ""))
@@ -443,13 +574,15 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--html", default=str(ASSETS_DIR / "guard-screen.html"))
     ap.add_argument("--bounds", default="0,0,1920,1080")
+    # 自检探针：建窗后按真实字体渲染一段已知中文，回报字体/字形/DPI，然后自己退出。
+    ap.add_argument("--probe", action="store_true")
     args = ap.parse_args(argv)
     vx, vy, vw, vh = (int(x) for x in args.bounds.split(","))
     try:
         _user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     except Exception:
         pass
-    Host(Path(args.html), (vx, vy, vw, vh)).start()
+    Host(Path(args.html), (vx, vy, vw, vh), probe=bool(args.probe)).start()
     return 0
 
 
