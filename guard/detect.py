@@ -14,7 +14,10 @@
    `idle_sec > idle_max_sec`（默认 90 秒）视为人不在，也不计；但 `media_exempt=True`
    （默认开）时，浏览器有音频在播（WASAPI 峰值 >0.005）仍算在看——否则看视频手不动
    会被判空闲，结果看两小时视频永远不触发打断。最小化默认不计
-   （`count_when_minimized=False`）。这修的是“只看了 6 分钟却报 20 分钟”。
+   （`count_when_minimized=False`）；打开它时不再额外要求“必须在前台”
+   （最小化窗口不可能是前台），否则该开关在真实桌面上永远无效。
+   “被别的窗口挡住/切到后台”由 `count_when_unfocused` 单独控制。这修的是
+   “只看了 6 分钟却报 20 分钟”。
 5. **去抖**：调用方按 `focus_debounce_sec`（默认 1.0 秒，2 个 0.5s 采样）连续确认同一状态，
    避免 Alt-Tab 抖动造成秒级碎片。
 """
@@ -116,7 +119,11 @@ def evaluate(
     media = bool(media_playing) if cfg.media_exempt else False
     active = (idle <= float(cfg.idle_max_sec)) or media
 
-    focused_ok = True if cfg.count_when_unfocused else foreground
+    # 两个开关各管一件事：
+    # - count_when_minimized：窗口最小化时也计时。最小化的窗口不可能是前台，
+    #   所以打开它时必须同时豁免“必须在前台”，否则这个开关在真实桌面上永远不生效；
+    # - count_when_unfocused：窗口被别的窗口挡住/切到后台时也计时。
+    focused_ok = True if (cfg.count_when_unfocused or (minimized and cfg.count_when_minimized)) else foreground
     counts = detected and (not minimized or cfg.count_when_minimized) and focused_ok and active
 
     fg_hwnd = int(foreground_hwnd or 0)
@@ -341,20 +348,23 @@ class FakePresenceSource:
     foreground: bool = True
     idle_sec: float = 0.0
     media_playing: bool = False
+    # 验收用：允许把假窗口指向一个受控的真实 HWND（如 TabbitAcceptanceFake），
+    # 供独占全屏判定读取。默认仍是 1，不改变既有测试行为。
+    window_hwnd: int = 1
     _cfg: Config = field(default_factory=Config)
 
     def poll(self) -> Presence:
         procs = [ProcessSample(pid=4242, name="Tabbit Browser.exe", exe=r"D:\software\Tabbit Browser\Application\Tabbit Browser.exe")]
         if self.present and self.window_count > 1:
             procs += [ProcessSample(pid=4242 + i, name="Tabbit Browser.exe", parent=4242) for i in range(1, self.window_count)]
-        wins = [WindowSample(hwnd=1, pid=4242, title=self.title, cls="Chrome_WidgetWin_1",
+        wins = [WindowSample(hwnd=self.window_hwnd, pid=4242, title=self.title, cls="Chrome_WidgetWin_1",
                              visible=True, minimized=self.minimized)] * (self.window_count if self.present else 0)
         return evaluate(
             procs if self.present else [],
             wins,
             self._cfg,
             foreground_pid=4242 if self.foreground else 0,
-            foreground_hwnd=1 if self.foreground else 0,
+            foreground_hwnd=self.window_hwnd if self.foreground else 0,
             idle_sec=self.idle_sec,
             media_playing=self.media_playing,
         )

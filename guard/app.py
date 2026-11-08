@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import clock
+from . import notify
 from .cooldown import ExitReason, classify_quiz_exit, quit_blob, state_blob
 from .config import Config, ConfigWatcher, save_config
 from .detect import Presence, SystemPresenceSource
@@ -28,6 +29,9 @@ from .ui.web_overlay import WebOverlay, create_overlay, create_web_overlay, webv
 
 TICK_MS = 500
 FLUSH_EVERY = 10.0
+# 锁定期重复弹出倒计时页的最小间隔：刚关掉这页就立刻再盖上来，会像“抢窗口”。
+# 只影响自动重弹；托盘里的恢复入口不受限制（那是用户主动要看）。
+LOCK_REENTRY_GAP = 5.0
 
 
 class GuardApp:
@@ -59,6 +63,12 @@ class GuardApp:
         self._unfocus_streak = 0
         self._count_ready = False
         self._lock_shown_left: int | None = None
+        self._lock_reentry_at = 0.0     # 上一次自动重弹倒计时页的时刻（节流用）
+        self._lock_reentry_count = 0    # 本次禁看期自动重弹次数（写进日志，便于回看是否“抢窗口”）
+        # 被全屏压住的那条提醒：退出全屏/解锁后补发一条可读 Toast（None = 没有欠账）
+        self._remind_pending: dict | None = None
+        self._fs_probe_at = 0.0         # 上一次查询 SHQueryUserNotificationState 的时刻（节流）
+        self._minimize_at = 0.0         # 上一次最小化浏览器的时刻（避免同一秒反复 minimize）
         self._web_warm: object | None = None
         self._warm_lock = threading.Lock()
         self._warm_started = False
@@ -91,7 +101,6 @@ class GuardApp:
         # 退出标记：并入每次 _save_state 的 blob，避免被下一次 tick 覆盖掉
         self.quit_at = 0.0
         self.quit_reason = ""
-        self.no_auto_resurrect = False
         self._quit_source = ""
         self.commands: "queue.Queue[dict]" = queue.Queue()
         self.tray = None
@@ -101,6 +110,7 @@ class GuardApp:
         self.log = logging.getLogger("tabbit.guard")
         self.server: ControlServer | None = None
         self._job = None
+        self._pump_job = None
         self.on_state_change: Callable[[], None] | None = None
         self._restore()
 
@@ -135,7 +145,6 @@ class GuardApp:
         # 不清的话 state.json 里旧的 quit_at 会继续拦住下一次入口。
         self.quit_at = 0.0
         self.quit_reason = ""
-        self.no_auto_resurrect = False
         self._save_state()
         try:
             from .ui.tray import Tray
@@ -208,6 +217,8 @@ class GuardApp:
                     self.export_diagnostics(cmd.get("dir"), days=int(cmd.get("days") or 7))
                 elif name == "interrupt":
                     self.debug_interrupt()
+                elif name == "show_overlay":
+                    self.show_current_overlay()
                 elif name == "overlay_ready":
                     self._attach_overlay(cmd.get("overlay"), cmd.get("spec") or {},
                                          cmd.get("scene_factory"), cmd.get("kind") or "interrupt")
@@ -222,6 +233,9 @@ class GuardApp:
                 elif name == "set_presence" and self.test_mode:
                     if hasattr(self.source, "present"):
                         self.source.present = bool(cmd.get("value"))
+                        # 验收用：把假窗口挂到受控的真实 HWND（不碰真实浏览器窗口）
+                        if "hwnd" in cmd and hasattr(self.source, "window_hwnd"):
+                            self.source.window_hwnd = int(cmd.get("hwnd") or 0)
                 elif name == "shutdown_force" and self.test_mode:
                     self.shutdown(force=True)
                 elif name == "overlay_action":
@@ -297,13 +311,19 @@ class GuardApp:
                 # 免得“关闭界面那一下”的卡顿把刚授予的延长/新阶段吃掉。
                 self.machine.skip_until(now)
             self._drain_overlay_actions()
+            if self._quitting:
+                # 本 tick 里点了退出：窗口已撤，剩下的计时/状态都不再需要算
+                return
             # 不置顶之后的新漏洞：用户把浏览器切回前台继续看 = 不理会提醒。
             # 打断界面本身不计时，若不收口就等于“关掉提醒即可无限看”。
             # 超过 interrupt_ignore_sec（默认 30s）仍在看，按“我去学习”处理（最小化 + 5 分钟锁定）。
+            # foreground 不够：prod 里 foreground_pid 未知（None）时 foreground 默认 True，
+            # 浏览器窗口已经关掉也会被当成“还在看”；补 has_window 只收紧这个兜底，
+            # 正常路径（浏览器真的开着在前台）行为不变。
             if (self.machine.phase == Phase.INTERRUPT and self.overlay is not None
                     and self._overlay_kind == "interrupt"
                     and float(getattr(self.cfg, "interrupt_ignore_sec", 0.0) or 0.0) > 0
-                    and presence.foreground
+                    and presence.foreground and presence.has_window
                     and (now - self._interrupt_shown_at) >= float(self.cfg.interrupt_ignore_sec)):
                 self.store.log("interrupt_ignored",
                                seconds=round(now - self._interrupt_shown_at, 1),
@@ -335,9 +355,15 @@ class GuardApp:
                 elif evt == "session_resume":
                     self.store.log("session_resume")
 
-            # 锁定期内用户点开浏览器（前台 + 活跃）→ 立刻挡住，给倒计时/续期页。
-            # 已经显示时按整秒刷新剩余时间；倒计时归零由 lock_end 收层。
+            # 全屏压住的提醒：一旦全屏结束就补发一条可读 Toast（每 2s 至多探一次）
+            self._tick_pending_reminder(now)
+
+            # 锁定期内用户点开浏览器（前台 + 活跃）→ 挡住，给倒计时/续期页。
+            # 只有“禁止查看真的还在生效”（phase=LOCKED 且 lock_left > 0）才干预；
+            # 已到期/短暂残留的那一帧不抢窗口，交给 lock_end 正常收尾。
             if self.machine.phase == Phase.LOCKED:
+                # 托盘悬停文字跟着倒计时走：面板/提醒页收起后，用户也能一眼看到“还在守护、还剩多久”。
+                self._sync_tray_title(int(self.machine.lock_left))
                 if self.overlay is not None and self._overlay_kind == "lock":
                     left = int(self.machine.lock_left)
                     if left != getattr(self, "_lock_shown_left", None):
@@ -347,8 +373,13 @@ class GuardApp:
                                 self.overlay.update_spec(self.lock_spec())
                             except Exception:
                                 pass
-                elif (presence.foreground and presence.active and not self.gate_open
-                      and not self._overlay_building):
+                elif self._lock_reentry_allowed(now, presence):
+                    self._lock_reentry_at = now
+                    self._lock_reentry_count += 1
+                    self.store.log("lock_reentry", count=self._lock_reentry_count,
+                                   lock_left=round(self.machine.lock_left, 1),
+                                   foreground=bool(presence.foreground),
+                                   minimized=bool(presence.all_minimized))
                     self.show_lock()
 
             # 提前 45s 预热（真机：到点前 45s 拉起 WebView2，正常 1–3s 完成；机器繁忙时也能赶在
@@ -450,8 +481,7 @@ class GuardApp:
     def _save_state(self) -> None:
         # 退出字段必须每次随整体 blob 一起写入：只写一次会被下一次 tick 覆盖（刚退就能复活）
         self.store.save_state(state_blob(
-            clock.wall_now(), self.machine.snapshot(),
-            self.quit_at, self.quit_reason, self.no_auto_resurrect))
+            clock.wall_now(), self.machine.snapshot(), self.quit_at, self.quit_reason))
 
     def _drain_overlay_actions(self) -> None:
         """把全屏层里的真实点击/答案取回来执行（三条退出旁路都只能在这里被放行）。"""
@@ -597,10 +627,24 @@ class GuardApp:
                 return
         self.overlay = ov
         self._overlay_kind = kind
+        self._start_pump()
         if kind == "lock":
             self._finish_lock()
         else:
             self._finish_interrupt()
+
+    def _start_pump(self) -> None:
+        """覆盖层交互单独走 60ms 快泵：页面按钮点下去不该等 500ms 的 tick 才被看到。"""
+        if self._pump_job is None:
+            self._pump_job = self.root.after(60, self._pump_overlay)
+
+    def _pump_overlay(self) -> None:
+        self._pump_job = None
+        if self._quitting or self.overlay is None:
+            return
+        self._drain_overlay_actions()
+        if self.overlay is not None and not self._quitting:
+            self._pump_job = self.root.after(60, self._pump_overlay)
 
     def _finish_interrupt(self) -> None:
         self.overlay_count += 1
@@ -610,6 +654,125 @@ class GuardApp:
         self.log.info("打断 #%d：后端=%s", self.overlay_count, backend)
         self._notify("该休息啦～", f"你在 Tabbit 里已经待了 {human_duration(self.machine.session_watched)}")
         self._capture_interrupt_shot()
+        self._apply_fullscreen_topmost()
+        self._on_interrupt_shown()
+
+    def _fullscreen_probe(self) -> tuple[bool, int | None, dict]:
+        """当前是否被全屏压住：SHQueryUserNotificationState 为主，窗口全屏判定做旁证。
+
+        返回 (是否全屏, QUNS 值, 判定证据)，证据只在打断页出现时落一条事件，便于真机回看。
+        """
+        from . import winutil
+
+        state = notify.notification_state()
+        detail: dict = {"qnus": state, "foreground": 0, "prev_foreground": 0, "windows": []}
+        try:
+            detail["foreground"] = int(winutil.foreground_hwnd() or 0)
+        except Exception:
+            pass
+        detail["prev_foreground"] = int(getattr(self, "_prev_foreground", 0) or 0)
+        for hwnd in (detail["prev_foreground"],
+                     int(getattr(self._last_status, "window_hwnd", 0) or 0)):
+            if hwnd <= 0 or not winutil.window_alive(hwnd):
+                continue
+            try:
+                gate = winutil.exclusive_fullscreen_check(hwnd, self.cfg.window_classes)
+            except Exception:
+                continue
+            detail["windows"].append(gate)
+        if notify.fullscreen_from_state(state):
+            return True, state, detail
+        if any(g.get("ok") for g in detail["windows"]):
+            return True, state, detail
+        return False, state, detail
+
+    def _fullscreen_now(self) -> tuple[bool, int | None]:
+        ok, state, _ = self._fullscreen_probe()
+        return ok, state
+
+    def _on_interrupt_shown(self) -> None:
+        """打断页刚挂上：被全屏压住时走替代通道（静音留痕 + 可选一声提示音 + 欠账）。"""
+        fullscreen, state, detail = self._fullscreen_probe()
+        self.store.log("fullscreen_probe", fullscreen=bool(fullscreen), **detail)
+        if not fullscreen:
+            return
+        message = f"你在 Tabbit 里已经待了 {human_duration(self.machine.session_watched)}，先停一下下吧～"
+        self._remind_pending = {"title": "该休息啦～", "message": message,
+                                "mode": "fullscreen", "at": time.monotonic()}
+        beep = bool(getattr(self.cfg, "fullscreen_beep", True))
+        self.store.log("reminder_suppressed", mode="fullscreen", qnus=state, beep=beep,
+                       session_seconds=round(self.machine.session_watched, 1))
+        self.log.info("全屏提醒被压住：发静音 Toast 留痕，提示音=%s", beep)
+        if beep:
+            ok = notify.play_alert_sound()
+            self.store.log("reminder_beep", ok=bool(ok))
+        self._toast_async("该休息啦～", message, silent=True, reason="suppressed")
+
+    def _toast_async(self, title: str, message: str, *, silent: bool, reason: str) -> None:
+        """Toast 走后台线程：PowerShell 起一次约 1 秒，绝不能卡住 500ms 的 tick。"""
+        def work() -> None:
+            ok = False
+            try:
+                ok = bool(notify.send_toast(title, message, silent=silent))
+            except Exception:
+                ok = False
+            self.store.log("reminder_toast", reason=reason, silent=bool(silent), ok=ok)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _tick_pending_reminder(self, now: float) -> None:
+        pending = self._remind_pending
+        if not pending:
+            return
+        if now - float(pending.get("at") or 0.0) < 1.0:
+            return
+        if now - self._fs_probe_at < 2.0:
+            return
+        self._fs_probe_at = now
+        fullscreen, _ = self._fullscreen_now()
+        if fullscreen:
+            return
+        self._flush_pending_reminder("fullscreen_end")
+
+    def _flush_pending_reminder(self, reason: str) -> None:
+        """补发被压住的提醒：内容明确带“刚才提醒过你”，此时横幅可见。"""
+        pending = self._remind_pending
+        if not pending:
+            return
+        self._remind_pending = None
+        message = f"刚才提醒过你：{pending.get('message', '')}"
+        self.store.log("reminder_delivered", reason=reason, mode=pending.get("mode"),
+                       delayed=round(time.monotonic() - float(pending.get("at") or 0.0), 1),
+                       silent=False)
+        self._toast_async(str(pending.get("title") or "该休息啦～"), message,
+                          silent=False, reason=f"deferred:{reason}")
+
+    def _apply_fullscreen_topmost(self) -> None:
+        """方案 A：只有独占全屏才临时置顶 N 秒；默认 0 = 完全不走这条分支。"""
+        try:
+            sec = float(getattr(self.cfg, "overlay_topmost_fullscreen_sec", 0.0) or 0.0)
+        except Exception:
+            sec = 0.0
+        if sec <= 0 or bool(getattr(self.cfg, "overlay_topmost", False)):
+            return
+        if self.overlay is None or not hasattr(self.overlay, "set_topmost_seconds"):
+            return
+        from . import winutil
+
+        hwnd = int(getattr(self._last_status, "window_hwnd", 0) or 0)
+        gate = winutil.exclusive_fullscreen_check(hwnd, self.cfg.window_classes)
+        self.store.log("overlay_topmost_gate", ok=bool(gate.get("ok")),
+                       reason=gate.get("reason"), hwnd=gate.get("hwnd"),
+                       cls=gate.get("class"), rect=gate.get("rect"),
+                       monitor=gate.get("monitor"), taskbar=gate.get("taskbar"))
+        if not gate.get("ok"):
+            return
+        try:
+            self.overlay.set_topmost_seconds(sec)
+            self.store.log("overlay_topmost_temp", seconds=sec, hwnd=hwnd)
+        except Exception as exc:
+            self.store.log("overlay_topmost_temp_failed",
+                           reason=f"{type(exc).__name__}: {exc}")
 
     def _log_overlay_title(self, backend: str) -> None:
         """运行期证据：标题原样（repr）+ 实际后端，web/tk 各记各的，验收据此判定乱码。"""
@@ -627,10 +790,16 @@ class GuardApp:
                       self.machine.remaining_cycle_allowance())
         self.store.log("lock_layer_shown", lock_left=round(self.machine.lock_left, 1),
                        allowance=round(self.machine.remaining_cycle_allowance(), 1))
+        self._apply_fullscreen_topmost()
 
     def _finish_lock_period(self) -> None:
         """5 分钟禁看期结束：如果倒计时页还开着，收层并把浏览器还给用户。"""
         self._lock_shown_left = None
+        self._lock_reentry_at = 0.0
+        self._lock_reentry_count = 0
+        self._sync_tray_title(None)
+        # 禁看期结束也是“提醒该露脸”的时机：把全屏时欠下的那条补发出去
+        self._flush_pending_reminder("lock_end")
         if self.overlay is not None and self._overlay_kind == "lock":
             self.close_overlay(restore_focus=False)
             self._restore_browser("lock_end")
@@ -813,6 +982,53 @@ class GuardApp:
                                           on_fallback=self._overlay_fallback)
             self._finish_lock()
 
+    def _lock_reentry_allowed(self, now: float, presence: Presence) -> bool:
+        """锁定期自动重弹倒计时页的唯一闸门。
+
+        - 必须“禁止查看”真的还在生效（LOCKED 且 lock_left > 0）；
+        - 计时口径与计时层完全一致：要求 presence.counts（原始判据，含 count_when_minimized /
+          count_when_unfocused / active）与去抖后的 `_count_ready` 同时为真。只盯去抖值会在
+          用户刚关掉这页（同一 tick 里浏览器被最小化）时用上一秒的旧值再弹一次；
+          只盯原始值又会在快速 Alt-Tab 上闪弹。两者同真才说明“计时层确实在计时”；
+        - 仍要求有真实可见的浏览器窗口：prod 里“进程不存在”时 foreground 默认 True，
+          只看前台/计时会在浏览器关掉以后还反复弹页抢窗口；
+        - 5 秒冷却：刚关掉这页就立刻盖回来会像失控的抢窗口循环。
+        """
+        return (self.machine.phase == Phase.LOCKED
+                and float(self.machine.lock_left) > 0.0
+                and bool(presence.detected) and bool(presence.has_window)
+                and bool(presence.counts) and bool(self._count_ready)
+                and not self.gate_open and not self._overlay_building
+                and (self._lock_reentry_at <= 0.0
+                     or (now - self._lock_reentry_at) >= LOCK_REENTRY_GAP))
+
+    def show_current_overlay(self) -> None:
+        """恢复入口（托盘双击/菜单）：把“现在正在拦你”的那一页拿回来，并说清还剩多久。
+
+        只做用户主动要求的事：不会重复记打断、不会改计时、不会抢前台。
+        """
+        if self._quitting or self.gate_open:
+            return
+        lock_active = (self.machine.phase == Phase.LOCKED
+                       and float(self.machine.lock_left) > 0.0)
+        if lock_active:
+            self.store.log("restore_entry", target="lock",
+                           lock_left=round(self.machine.lock_left, 1),
+                           overlay=self.overlay is not None)
+            if self.overlay is None and not self._overlay_building:
+                self._lock_reentry_at = time.monotonic()
+                self.show_lock()
+            self._notify("禁止查看还在继续",
+                         f"还剩 {human_duration(self.machine.lock_left)}。"
+                         "这页随时可以从托盘再打开。")
+            return
+        if self.machine.phase == Phase.INTERRUPT and self.overlay is not None:
+            self.store.log("restore_entry", target="interrupt", overlay=True)
+            self._notify("提醒页就在屏幕上", "先做出选择：我去学习 / 再看一会儿。")
+            return
+        self.store.log("restore_entry", target="none", phase=self.machine.phase.value)
+        self._notify("现在没有在拦你", "没有进行中的禁止查看。")
+
     def choose_background(self) -> None:
         """托盘/面板共用：系统文件对话框选图 → 复制进数据目录 → 写配置并立即套用。"""
         from tkinter import filedialog
@@ -883,7 +1099,20 @@ class GuardApp:
         from . import winutil
 
         hw = self._browser_hwnd()
-        ok = winutil.minimize_window(hw) if hw else False
+        if not hw:
+            self.store.log("browser_minimize", hwnd=0, ok=False, reason=reason)
+            return False
+        # 已经在最小化/刚最小化过：不再重复调用。否则用户每次点开再关掉都会被“啪”一下，
+        # 看起来就像失控的抢窗口循环。
+        now = time.monotonic()
+        if winutil.is_minimized(hw):
+            self.store.log("browser_minimize_skipped", hwnd=hw, reason=reason, why="already_iconic")
+            return True
+        if now - self._minimize_at < 1.0:
+            self.store.log("browser_minimize_skipped", hwnd=hw, reason=reason, why="cooldown")
+            return True
+        self._minimize_at = now
+        ok = winutil.minimize_window(hw)
         self.store.log("browser_minimize", hwnd=hw, ok=ok, reason=reason)
         return ok
 
@@ -905,13 +1134,18 @@ class GuardApp:
             self.store.log("study_ignored", phase=self.machine.phase.value, reason=reason)
             return
         self.machine.resolve_study()
+        # 新的一段禁看期：重弹计数清零（这一段的干预次数要能单独回看）
+        self._lock_reentry_at = 0.0
+        self._lock_reentry_count = 0
         self.store.log("study", session_seconds=round(self.machine.session_watched, 1),
                        lock_seconds=round(self.machine.lock_left, 1), reason=reason)
         self._minimize_browser(reason)
         # 不把前台还回去：浏览器已经最小化，焦点留在任务栏
         self.close_overlay(restore_focus=False)
         self._flush_watch()
-        self._notify("去学习啦", "加油，回来再看会更清醒～")
+        self._notify("去学习啦",
+                     f"浏览器已最小化，{int(round(self.cfg.lock_min))} 分钟内不能再看；"
+                     "双击托盘图标可以随时看还剩多久。")
 
     def dismiss_overlay(self, reason: str = "x") -> None:
         """叉 / Esc：关掉弹层。锁定期与打断界面都**不会**因此变成“可继续看”。
@@ -926,6 +1160,10 @@ class GuardApp:
         if self.machine.phase == Phase.LOCKED:
             self._minimize_browser(f"dismiss_{reason}")
             self.close_overlay(restore_focus=False)
+            # 不能“窗口一没就不知道还在不在跑”：明确告诉用户去了哪、还剩多久、怎么找回。
+            left = human_duration(self.machine.lock_left)
+            self._notify("已收起提醒，禁止查看还在继续",
+                         f"浏览器已最小化，还剩 {left}。想再看这页：双击托盘图标。")
         elif self.machine.phase == Phase.INTERRUPT:
             self.study_flow(reason=f"dismiss_{reason}")
         else:
@@ -945,6 +1183,10 @@ class GuardApp:
                        lock_left=round(self.machine.lock_left, 1),
                        extend_left=round(self.machine.extra_left, 1))
         t0 = time.monotonic()
+        # 点了就有反应：先把弹层从屏幕上撤掉（SW_HIDE，跨进程同步），再去还原浏览器。
+        # 旧顺序是先还原浏览器、再走 WebView2 优雅收尾，窗口在屏幕上卡 2–3 秒点不动。
+        self._instant_hide()
+        self.store.log("dev_exit_ui_hidden", ms=round((time.monotonic() - t0) * 1000.0, 1))
         self._restore_browser("dev_exit")
         self.store.log("dev_exit_restore", ms=round((time.monotonic() - t0) * 1000.0, 1))
         self.finish_quit(reason=ExitReason.DEV)
@@ -1021,6 +1263,12 @@ class GuardApp:
             return
         self.overlay = None
         self._overlay_kind = ""
+        if self._pump_job is not None:
+            try:
+                self.root.after_cancel(self._pump_job)
+            except Exception:
+                pass
+            self._pump_job = None
         try:
             ov.close()
             if wait and hasattr(ov, "wait_exit"):
@@ -1173,23 +1421,29 @@ class GuardApp:
     def finish_quit(self, reason: ExitReason | None = None) -> None:
         """三问答完/开发者退出才走到这里：落盘 + 结算 -> 真正退出。
 
-        **必须“点了就有反应”**：所有窗口同步收掉只花几十毫秒，可能阻塞的收尾
-        （托盘、控制通道、预热宿主）挪到后台线程；2.5 秒兜底强杀。
+        **必须“点了就有反应”**：先同步撤掉所有可见窗口（几十毫秒），再落盘；
+        托盘的收起与 WebView2 宿主的结束全部挪到后台线程，1.2 秒强杀只作兜底。
         旧实现把 close_overlay(wait=True) / _close_warm(wait=True) / tray.stop() 全放在
         Tk 主线程上，宿主退出慢时界面直接假死（用户看到的就是“卡很久才退出”）。
         """
         if self._quitting:
             return
         t0 = time.monotonic()
+        self._quitting = True  # 先挡重入：退出只执行一次
         print("[quit] 开始退出收尾", file=sys.stderr, flush=True)
+        # 0) 点了就有反应：所有可见窗口立刻撤掉（同步 SW_HIDE / Tk withdraw），
+        #    之后的落盘、托盘、WebView2 收尾都不再让用户看到一块点不动的画面。
+        self._instant_hide()
+        self.store.log("quit_timing", stage="hidden",
+                       ms=round((time.monotonic() - t0) * 1000.0, 1))
+        ov = self.overlay
+        warm = self._web_warm
         if reason is None:
             reason = classify_quiz_exit(self._quit_source, self.machine.state_code())
         blob = quit_blob(reason, clock.wall_now())
         self.quit_at = float(blob["quit_at"])
         self.quit_reason = str(blob["quit_reason"])
-        self.no_auto_resurrect = bool(blob["no_auto_resurrect"])
         self.store.log("quit_reason", reason=self.quit_reason, quit_at=self.quit_at,
-                       no_auto_resurrect=self.no_auto_resurrect,
                        source=self._quit_source or "unknown")
         if not self._quiz_recorded:
             for rec in self.gate.records():
@@ -1204,18 +1458,57 @@ class GuardApp:
                       self.machine.window_watched(), self.machine.session_watched,
                       summary.interrupts, summary.extends, self.quit_reason)
         self._save_state()
-        self._quitting = True
         # 1) 同步：把能看见的窗口立刻收掉（close() 只发命令，不等子进程）
         self.close_gate()
         self.close_overlay(wait=False, restore_focus=False)
         self._close_warm(wait=False)
+        # 2) 宿主进程不再等 WebView2 优雅收尾：窗口已撤，直接结束它（数据已落盘）
+        for item in (ov, warm):
+            if item is not None and hasattr(item, "kill_now"):
+                try:
+                    item.kill_now()
+                except Exception:
+                    pass
         self.store.log("quit_teardown", stage="windows_closed",
                        elapsed=round(time.monotonic() - t0, 3))
         print(f"[quit] 窗口已收（{round(time.monotonic() - t0, 3)}s）", file=sys.stderr, flush=True)
-        # 2) 兜底：数据已落盘，之后任何一步卡住都强行在 2.5 秒内结束进程
-        self._hard_exit_guard(2.5)
-        # 3) 异步：托盘/电源监听/控制通道这些可能阻塞的收尾
+        # 3) 兜底：数据已落盘，之后任何一步卡住都强行结束进程（只兜底，正常由后台收尾自己退）
+        self._hard_exit_guard(1.2)
+        # 4) 异步：托盘/电源监听/控制通道这些可能阻塞的收尾；做完立刻 os._exit
         threading.Thread(target=self._teardown_worker, args=(t0,), daemon=True).start()
+
+    def _instant_hide(self) -> None:
+        """退出瞬间让所有可见窗口从屏幕上消失（同步、无等待、不销毁）。
+
+        - WebView2 宿主是别的进程：用 SW_HIDE 撤窗，跨进程可用；
+        - Tk 的问卷/面板/主窗：withdraw 立即生效。
+        销毁/杀进程放到后台，避免 WebView2 teardown 把界面冻在屏幕上。
+        """
+        from . import winutil
+
+        ov = self.overlay
+        if ov is not None:
+            try:
+                if hasattr(ov, "hide_now"):
+                    ov.hide_now()
+                elif hasattr(ov, "win"):
+                    ov.win.withdraw()
+            except Exception:
+                pass
+        if self.gate_window is not None:
+            try:
+                self.gate_window.win.withdraw()
+            except Exception:
+                pass
+        if self.panel is not None:
+            try:
+                self.panel.root.withdraw()
+            except Exception:
+                pass
+        try:
+            self.root.withdraw()
+        except Exception:
+            pass
 
     def _teardown_worker(self, t0: float) -> None:
         for name, fn in (("tray", lambda: self.tray.stop() if self.tray is not None else None),
@@ -1226,11 +1519,17 @@ class GuardApp:
             except Exception as exc:
                 self.store.log("quit_teardown_error", step=name,
                                error=f"{type(exc).__name__}: {exc}")
-            self.store.log("quit_teardown", stage=name, elapsed=round(time.monotonic() - t0, 3))
+            self.store.log("quit_timing", stage=name,
+                           ms=round((time.monotonic() - t0) * 1000.0, 1))
+        # 托盘/控制通道都已收：直接结束进程（不进入解释器收尾，避免再等 WebView2/线程）
         try:
-            self.commands.put({"cmd": "tk_destroy"})
+            sys.stderr.flush()
+            sys.stdout.flush()
         except Exception:
             pass
+        self.store.log("quit_timing", stage="exit",
+                       ms=round((time.monotonic() - t0) * 1000.0, 1))
+        os._exit(0)
 
     def _poll_quit(self) -> None:
         """退出态下主线程只处理“销毁窗口”，其余命令一律丢弃（不再建界面）。"""
@@ -1360,6 +1659,25 @@ class GuardApp:
             except Exception:
                 pass
 
+    def _sync_tray_title(self, left: int | None) -> None:
+        """禁看期间托盘悬停文字写明“仍在守护 + 还剩多久”；不在禁看时恢复默认标题。
+
+        用户点掉提醒页/收起面板后，托盘是唯一一直可见的“还在跑”的标记，
+        这里必须能让用户一眼确认程序没退出、还在拦。
+        """
+        if self.tray is None:
+            return
+        text = "Tabbit Guard"
+        if left is not None and left > 0:
+            text = f"Tabbit Guard · 仍在守护（禁止查看还剩 {human_duration(left)}）"
+        if text == getattr(self, "_tray_title", None):
+            return
+        self._tray_title = text
+        try:
+            self.tray.set_title(text)
+        except Exception:
+            pass
+
     def mem_report(self) -> dict:
         """测试/诊断用：Python 对象数量 + tracemalloc 前 12 个分配点（不改变功能）。"""
         import gc
@@ -1389,6 +1707,8 @@ class GuardApp:
                     "overlay_pid": getattr(self.overlay or self.gate_window, "host_pid", None),
                     "selfcheck": self.selfcheck,
                     "tray": bool(self.tray is not None and getattr(self.tray, "alive", True)),
+                    "tray_title": getattr(self, "_tray_title", "Tabbit Guard"),
+                    "remind_pending": bool(self._remind_pending),
                     "diagnostics": {"last_export": self.last_export, "note": self.diagnostics_note}},
             "system": {"suspended": self.suspended, "reason": self.suspend_reason,
                        "listener": bool(self.power_listener and self.power_listener.alive()),
@@ -1411,7 +1731,10 @@ class GuardApp:
                         "next_interrupt_in": None if self.machine.next_interrupt_in() is None else round(self.machine.next_interrupt_in(), 1)},
             "today": s.to_dict(),
             "config": {"interval_min": self.cfg.interval_min, "grace_min": self.cfg.grace_min,
-                       "count_when_minimized": self.cfg.count_when_minimized, "time_scale": self.cfg.time_scale,
+                       "count_when_minimized": self.cfg.count_when_minimized,
+                       "count_when_unfocused": self.cfg.count_when_unfocused,
+                       "fullscreen_beep": self.cfg.fullscreen_beep,
+                       "time_scale": self.cfg.time_scale,
                        "window_min": self.cfg.window_min, "lock_min": self.cfg.lock_min,
                        "cycle_extend_min": self.cfg.cycle_extend_min, "idle_max_sec": self.cfg.idle_max_sec,
                        "media_exempt": self.cfg.media_exempt,

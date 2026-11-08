@@ -85,8 +85,10 @@ def test_minimized_not_counted_by_default():
 
 
 def test_minimized_configurable():
-    p = evaluate(procs(), wins(minimized=True), Config(count_when_minimized=True))
-    assert p.detected is True and p.counts is True
+    # 真实桌面里最小化的窗口不可能是前台，所以打开开关后不能再去要求 foreground
+    p = evaluate(procs(), wins(minimized=True), Config(count_when_minimized=True), foreground_pid=2024)
+    assert p.detected is True and p.all_minimized is True and p.foreground is False
+    assert p.counts is True
 
 
 def test_unfocused_browser_not_counted():
@@ -94,6 +96,12 @@ def test_unfocused_browser_not_counted():
     p = evaluate(procs(), wins(), Config(), foreground_pid=2024)
     assert p.detected is True and p.counts is False
     assert p.reason == "浏览器不在前台"
+
+
+def test_unfocused_configurable():
+    """打开“被遮挡（不在前台）时继续计时”后，浏览器不在前台也累计（与面板开关一致）。"""
+    p = evaluate(procs(), wins(), Config(count_when_unfocused=True), foreground_pid=2024)
+    assert p.detected is True and p.foreground is False and p.counts is True
 
 
 def test_idle_over_90_seconds_not_counted():

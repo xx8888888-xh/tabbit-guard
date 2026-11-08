@@ -77,6 +77,7 @@ def _quiz_records(tmp_path: Path) -> list[dict]:
 def no_windows(monkeypatch):
     calls = {"minimize": [], "restore": [], "foreground": []}
     monkeypatch.setattr(winutil, "window_alive", lambda hwnd: True)
+    monkeypatch.setattr(winutil, "is_minimized", lambda hwnd: False)
     monkeypatch.setattr(winutil, "minimize_window", lambda hwnd: calls["minimize"].append(int(hwnd)) or True)
     monkeypatch.setattr(winutil, "restore_window", lambda hwnd: calls["restore"].append(int(hwnd)) or True)
     monkeypatch.setattr(winutil, "force_foreground", lambda hwnd: calls["foreground"].append(int(hwnd)) or True)
@@ -197,7 +198,10 @@ def test_dismiss_lock_layer_keeps_browser_locked(tmp_path, no_windows):
     assert app.overlay is None
     assert m.phase == Phase.LOCKED
     assert m.lock_left > 0
-    assert no_windows["minimize"] == [555, 555]
+    # 刚「我去学习」已经最小化过：这里再 minimize 一次是多余的（重复最小化会被用户
+    # 看成“不停抢窗口”），所以第二次跳过，只保证浏览器仍是锁着的最小化状态。
+    assert no_windows["minimize"] == [555]
+    assert any(e.get("type") == "browser_minimize_skipped" for e in _events(tmp_path))
     assert any(e.get("type") == "dismiss" and e.get("mode") == "lock" for e in _events(tmp_path))
 
 
@@ -255,4 +259,84 @@ def test_dev_exit_switch_off_does_nothing(tmp_path, no_windows):
     assert no_windows["restore"] == []
     assert any(e.get("type") == "dev_exit_ignored" for e in _events(tmp_path))
     assert app.status()["config"]["dev_exit"] is False
+
+
+def test_lock_reentry_uses_same_criteria_as_timer(tmp_path):
+    """禁止查看的自动干预闸门：计时层说“没在看”就不弹，说“在看”就弹（同一口径）。"""
+    from guard.detect import Presence
+
+    app = _app(tmp_path)
+    m = app.machine
+    m.session_active = True
+    m.phase = Phase.LOCKED
+    m.lock_left = 120.0
+    fg = Presence(detected=True, has_window=True, foreground=True, active=True, counts=True)
+    app._count_ready = True
+
+    assert app._lock_reentry_allowed(0.0, fg) is True
+    app._lock_reentry_at = 10.0
+    assert app._lock_reentry_allowed(12.0, fg) is False      # 刚弹过：5 秒冷却
+    assert app._lock_reentry_allowed(15.0, fg) is True
+    app._lock_reentry_at = 0.0
+    m.lock_left = 0.0
+    assert app._lock_reentry_allowed(20.0, fg) is False      # 已到期：不再干预
+    m.lock_left = 120.0
+    # 计时层没在计时（去抖后的 _count_ready=False）→ 拦截层也不弹，不再各算一套
+    app._count_ready = False
+    assert app._lock_reentry_allowed(20.0, Presence(detected=True, has_window=True,
+                                                    foreground=True, active=True)) is False
+    # 反向也要一致：原始判据已经变 False（例如刚最小化）而去抖值还残留上一秒的 True → 不弹
+    app._count_ready = True
+    assert app._lock_reentry_allowed(20.0, Presence(detected=True, has_window=True,
+                                                    all_minimized=True, foreground=False)) is False
+    # 计时层在计时：被遮挡（count_when_unfocused=True）也弹
+    app._count_ready = True
+    assert app._lock_reentry_allowed(20.0, Presence(detected=True, has_window=True,
+                                                    foreground=False, active=True,
+                                                    counts=True)) is True
+    # 计时层在计时：最小化（count_when_minimized=True）也弹
+    assert app._lock_reentry_allowed(20.0, Presence(detected=True, has_window=True,
+                                                    all_minimized=True, foreground=True,
+                                                    active=True, counts=True)) is True
+    # 浏览器进程/窗口都没了：prod 的 foreground 默认 True，也绝不弹（防反复抢窗口）
+    assert app._lock_reentry_allowed(20.0, Presence(reason="进程不存在", foreground=True,
+                                                    counts=True)) is False
+    app.gate_open = True
+    assert app._lock_reentry_allowed(20.0, fg) is False      # 三问界面开着：不叠层
+    app.gate_open = False
+    assert app._lock_reentry_allowed(20.0, fg) is True
+
+
+def test_restore_entry_reopens_lock_page_without_unlocking(tmp_path, monkeypatch):
+    """托盘恢复入口：把锁屏页拿回来，但不改阶段、不放行、不重复记打断。"""
+    app = _app(tmp_path)
+    calls: list = []
+    monkeypatch.setattr(app, "show_lock", lambda: calls.append("lock"))
+    monkeypatch.setattr(app, "_notify", lambda title, message: calls.append(("notify", title)))
+    app.machine.session_active = True
+    app.machine.phase = Phase.LOCKED
+    app.machine.lock_left = 245.0
+
+    app.show_current_overlay()
+
+    assert calls[0] == "lock"
+    assert app.machine.phase == Phase.LOCKED and app.machine.lock_left == 245.0
+    assert any(isinstance(c, tuple) and "继续" in c[1] for c in calls)
+
+    calls.clear()
+    app.machine.lock_left = 0.0
+    app.show_current_overlay()
+    assert "lock" not in calls
+
+
+def test_minimize_browser_skips_when_already_minimized(tmp_path, no_windows, monkeypatch):
+    """浏览器已经最小化：不再重复调用 minimize（否则像失控的抢窗口循环）。"""
+    app = _app(tmp_path)
+    app._browser_hwnd = lambda: 555
+    monkeypatch.setattr(winutil, "is_minimized", lambda hwnd: True)
+
+    assert app._minimize_browser("dismiss_x") is True
+    assert no_windows["minimize"] == []
+    assert any(e.get("type") == "browser_minimize_skipped" and e.get("why") == "already_iconic"
+               for e in _events(tmp_path))
 

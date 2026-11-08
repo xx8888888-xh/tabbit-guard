@@ -23,8 +23,11 @@ class Config:
     process_names: list[str] = field(default_factory=lambda: list(DEFAULT_PROCESS_NAMES))
     window_classes: list[str] = field(default_factory=lambda: list(DEFAULT_WINDOW_CLASSES))
     require_window: bool = True          # True = 必须有可见窗口才算“正在使用”
-    count_when_minimized: bool = False   # 最小化/被遮挡不计时（只看前台）
-    count_when_unfocused: bool = False   # 浏览器不在前台不计时
+    count_when_minimized: bool = False   # 窗口最小化时是否仍计时（False = 不计时）
+    count_when_unfocused: bool = False   # 窗口被遮挡/不在前台时是否仍计时（False = 不计时）
+    # 浏览器全屏把提醒页整层压住时：静音 Toast 只留痕，另播一声短提示音（默认开）。
+    # 关掉只是不响，留痕/补发照走；系统静音时由系统自己跳过，不改音量。
+    fullscreen_beep: bool = True
     idle_max_sec: float = 90.0           # 前台但 90 秒内无键鼠输入 → 视为“人不在”
     media_exempt: bool = True            # 媒体豁免：浏览器有音频在播时，即使无输入也计时
     focus_debounce_sec: float = 1.0      # 前台/活跃判定去抖：连续 1 秒（2 个 0.5s 采样）为同一状态
@@ -57,6 +60,10 @@ class Config:
     # 测试阶段（默认）：全屏层不置顶、不抢焦点、不阻断 Alt+Tab。
     # 需要提醒时靠任务栏闪烁 + 气泡，而不是压在最上层。
     overlay_topmost: bool = False
+    # 方案 A：浏览器独占全屏时，只把打断层临时置顶这么多秒，随后立刻降级回非置顶。
+    # 0 = 关（默认，行为与从现在完全一致）。开启后还必须同时满足三项：
+    # 窗口矩形覆盖整屏 + 窗口类名在白名单内 + 任务栏不可见；判定不确定一律不置顶。
+    overlay_topmost_fullscreen_sec: float = 0.0
     steal_focus: bool = False
     # 打断界面亮出来之后，用户不理它、继续在前台看浏览器多久，就按「我去学习」处理
     # （最小化浏览器 + 5 分钟禁看）。不置顶之后必须靠这条堵住「不管提示＝随便看」。
@@ -84,6 +91,7 @@ class Config:
         c.time_scale = float(min(max(c.time_scale, 0.001), 10.0))
         c.background_blur = float(min(max(c.background_blur, 0.0), 12.0))
         c.interrupt_ignore_sec = float(min(max(c.interrupt_ignore_sec, 0.0), 600.0))
+        c.overlay_topmost_fullscreen_sec = float(min(max(c.overlay_topmost_fullscreen_sec, 0.0), 600.0))
         return c
 
     # ---- 秒级换算（已应用 time_scale）----

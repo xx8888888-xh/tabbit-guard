@@ -34,8 +34,10 @@ class Panel:
         w, h = 900, 780
         self.root.geometry(f"{w}x{h}+{max(0, (root.winfo_screenwidth() - w) // 2)}+80")
         self.root.minsize(820, 720)
-        self.root.protocol("WM_DELETE_WINDOW", self.hide)  # 关闭面板≠退出程序
+        self.root.protocol("WM_DELETE_WINDOW", self.close_panel)  # 关闭面板≠退出程序
+        self.root.bind("<Map>", self._on_map)  # 从任务栏恢复时把标题改回来
         self._header_photo = None
+        self._close_dlg = None
         self._build()
         app.on_state_change = self.refresh
 
@@ -88,16 +90,31 @@ class Panel:
 
         row2 = tk.Frame(box, bg=BG)
         row2.pack(fill="x", padx=12, pady=4)
+        # 两个开关各管一件事，文案必须与 detect.py 的实际判据一一对应：
+        # var_minimized → count_when_minimized（窗口最小化），
+        # var_unfocused → count_when_unfocused（窗口被别的程序挡住/切到后台）。
         self.var_minimized = tk.BooleanVar(value=self.app.cfg.count_when_minimized)
-        tk.Checkbutton(row2, text="浏览器最小化 / 被遮挡时继续计时", variable=self.var_minimized,
+        tk.Checkbutton(row2, text="浏览器最小化时继续计时", variable=self.var_minimized,
                        bg=BG, fg=INK, activebackground=BG, font=FONT, selectcolor=CARD,
                        highlightthickness=0, bd=0).pack(side="left")
+        self.var_unfocused = tk.BooleanVar(value=self.app.cfg.count_when_unfocused)
+        tk.Checkbutton(row2, text="浏览器被遮挡（不在前台）时继续计时", variable=self.var_unfocused,
+                       bg=BG, fg=INK, activebackground=BG, font=FONT, selectcolor=CARD,
+                       highlightthickness=0, bd=0).pack(side="left", padx=(18, 0))
 
         row3 = tk.Frame(box, bg=BG)
         row3.pack(fill="x", padx=12, pady=(4, 2))
         tk.Label(row3, text="检测进程名（逗号分隔）", bg=BG, fg=INK, font=FONT).pack(side="left")
         self.var_procs = tk.StringVar(value=", ".join(self.app.cfg.process_names))
         tk.Entry(row3, textvariable=self.var_procs, width=42, font=FONT_S, bg=CARD, relief="solid", bd=1).pack(side="left", padx=8)
+
+        row3b = tk.Frame(box, bg=BG)
+        row3b.pack(fill="x", padx=12, pady=(2, 2))
+        # 全屏提醒旁路：静音 Toast 一定发（只求留痕），提示音按这个开关决定响不响
+        self.var_fs_beep = tk.BooleanVar(value=bool(self.app.cfg.fullscreen_beep))
+        tk.Checkbutton(row3b, text="全屏压住提醒时播一声提示音（静音 Toast 仍会留痕）",
+                       variable=self.var_fs_beep, bg=BG, fg=INK, activebackground=BG,
+                       font=FONT, selectcolor=CARD, highlightthickness=0, bd=0).pack(side="left")
 
         row4 = tk.Frame(box, bg=BG)
         row4.pack(fill="x", padx=12, pady=(6, 12))
@@ -151,12 +168,159 @@ class Panel:
 
     # ------------------------------------------------------------------ 交互
     def show(self) -> None:
+        try:
+            self.root.title("Tabbit Guard · 控制面板")
+        except tk.TclError:
+            pass
         self.root.deiconify()
         self.root.lift()
         self.root.focus_force()
 
+    def _on_map(self, _event=None) -> None:
+        """从任务栏按钮恢复（deiconify/map）时，把“仍在守护中”的标题改回正常标题。"""
+        try:
+            self.root.title("Tabbit Guard · 控制面板")
+        except tk.TclError:
+            pass
+
     def hide(self) -> None:
         self.root.withdraw()
+
+    def close_panel(self) -> None:
+        """点标题栏的 ×：先把“关闭”的含义摆明白，再执行。
+
+        旧实现直接 withdraw：窗口没了、托盘图标又可能被 Win11 收进溢出区，
+        用户以为程序退出了，后台却还在计时、并在看浏览器时最小化它。
+        现在必须二选一 —— 最小化到后台（继续守护，任务栏按钮/托盘都写明状态、可一键找回）
+        或真正退出（走三问的正常退出流程）。对话框的 ×/Esc = 留在面板。
+        """
+        if self._close_dlg is not None:
+            try:
+                self._close_dlg.lift()
+                self._close_dlg.focus_force()
+                return
+            except tk.TclError:
+                self._close_dlg = None
+        self._open_close_dialog()
+
+    def _open_close_dialog(self) -> None:
+        st = self.app.status()
+        m = st["machine"]
+        lock_left = float(m.get("lock_left") or 0)
+        state = str(m.get("state") or "")
+        if lock_left > 0:
+            status_text = f"现在正在禁止查看：还剩 {mmss(int(lock_left))}，浏览器会被继续最小化。"
+        elif state == "INTERRUPT":
+            status_text = "现在正有一条提醒等你选择；收起面板不会让它消失。"
+        else:
+            status_text = "守门员仍在后台计时；一旦开始看，到点就会拦截。"
+
+        dlg = tk.Toplevel(self.root)
+        self._close_dlg = dlg
+        dlg.title("收起守门员？")
+        dlg.configure(bg=BG)
+        dlg.resizable(False, False)
+        dlg.transient(self.root)
+        dlg.protocol("WM_DELETE_WINDOW", self._close_dialog)  # × = 取消，留在面板
+
+        wrap = tk.Frame(dlg, bg=BG, width=520)
+        wrap.pack(fill="both", expand=True, padx=22, pady=18)
+        tk.Label(wrap, text="关掉这个面板 ≠ 退出守门员", bg=BG, fg=INK,
+                 font=("Microsoft YaHei UI", 14, "bold"), anchor="w").pack(fill="x")
+        tk.Label(wrap, text=status_text, bg=BG, fg=INK_SOFT, font=FONT,
+                 anchor="w", justify="left", wraplength=460).pack(fill="x", pady=(8, 4))
+        tk.Label(wrap, text="请选一个明确的做法：", bg=BG, fg=MUTED, font=FONT_S,
+                 anchor="w").pack(fill="x", pady=(6, 10))
+
+        row = tk.Frame(wrap, bg=BG)
+        row.pack(fill="x")
+        tk.Button(row, text="最小化（继续守护）", command=self._minimize_to_background,
+                  bg=CORAL, fg="white", font=FONT, activebackground=CORAL_DEEP,
+                  activeforeground="white", relief="flat", padx=16, pady=8,
+                  cursor="hand2").pack(side="left")
+        tk.Button(row, text="退出守门员（答 3 个问题）", command=self._quit_from_panel,
+                  bg=CARD, fg=CORAL_DEEP, font=FONT_S, relief="solid", bd=1,
+                  padx=12, pady=7, cursor="hand2").pack(side="left", padx=(10, 0))
+
+        tk.Label(wrap, text="最小化后任务栏按钮会写着「仍在守护中」，点它就能回到这里；托盘图标也一直保留",
+                 bg=BG, fg=FAINT, font=FONT_S, anchor="w").pack(fill="x", pady=(12, 0))
+        tk.Button(wrap, text="留在面板（取消）", command=self._close_dialog,
+                  bg=BG, fg=MUTED, font=FONT_S, relief="flat", bd=0,
+                  cursor="hand2").pack(anchor="e", pady=(8, 0))
+
+        dlg.bind("<Escape>", lambda _e: self._close_dialog())
+        dlg.update_idletasks()
+        w = max(520, dlg.winfo_reqwidth())
+        h = max(240, dlg.winfo_reqheight())
+        x = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - w) // 2)
+        y = self.root.winfo_rooty() + max(0, (self.root.winfo_height() - h) // 3)
+        dlg.geometry(f"{w}x{h}+{x}+{y}")
+        dlg.grab_set()
+        dlg.focus_force()
+
+    def _close_dialog(self) -> None:
+        dlg, self._close_dlg = self._close_dlg, None
+        if dlg is not None:
+            try:
+                dlg.grab_release()
+            except tk.TclError:
+                pass
+            try:
+                dlg.destroy()
+            except tk.TclError:
+                pass
+
+    def _flash_taskbar(self, times: int = 3) -> None:
+        """让任务栏按钮闪几下：最小化以后，这是最不会漏看的“我还在”提示。"""
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class FLASHWINFO(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.UINT), ("hwnd", wintypes.HWND),
+                            ("dwFlags", wintypes.DWORD), ("uCount", wintypes.UINT),
+                            ("dwTimeout", wintypes.DWORD)]
+
+            hwnd = ctypes.windll.user32.GetAncestor(int(self.root.winfo_id()), 2)  # GA_ROOT
+            info = FLASHWINFO(ctypes.sizeof(FLASHWINFO), hwnd, 0x00000003, int(times), 0)  # FLASHW_ALL
+            ctypes.windll.user32.FlashWindowEx(ctypes.byref(info))
+        except Exception:
+            pass
+
+    def _minimize_to_background(self) -> None:
+        """明确选择“继续守护”：最小化，而不是退出。
+
+        用 iconify 而不是 withdraw：Win11 会把新托盘图标收进溢出区，
+        窗口一消失就特别像“已经退出了”。留下任务栏按钮、并把标题写成
+        “仍在守护中”，既能让状态一直可见，也能一键点回来。
+        """
+        self._close_dialog()
+        try:
+            self.root.title("Tabbit Guard · 仍在守护中")
+        except tk.TclError:
+            pass
+        self.root.iconify()
+        self._flash_taskbar(3)
+        try:
+            self.app.store.log("panel_minimize", mode="taskbar",
+                               left=round(float(self.app.status()["machine"]["lock_left"]), 1))
+        except Exception:
+            pass
+        if self.app.tray is not None:
+            try:
+                self.app.tray.set_title("Tabbit Guard · 仍在守护（后台计时/拦截中，双击看当前提醒）")
+            except Exception:
+                pass
+        try:
+            self.app._notify("Tabbit Guard 仍在守护",
+                             "窗口只是最小化了，程序没有退出：后台继续计时，到点仍会拦截并最小化浏览器。"
+                             "点任务栏上的「仍在守护中」，或右键托盘菜单，都能回来。")
+        except Exception:
+            pass
+
+    def _quit_from_panel(self) -> None:
+        self._close_dialog()
+        self.app.request_quit("panel")
 
     def _save(self) -> None:
         try:
@@ -164,6 +328,8 @@ class Panel:
             cfg.interval_min = float(self.var_interval.get())
             cfg.grace_min = float(self.var_grace.get())
             cfg.count_when_minimized = bool(self.var_minimized.get())
+            cfg.count_when_unfocused = bool(self.var_unfocused.get())
+            cfg.fullscreen_beep = bool(self.var_fs_beep.get())
             cfg.process_names = [p.strip() for p in self.var_procs.get().split(",") if p.strip()]
             self.app.apply_config(cfg)
             self.lbl_saved.configure(text="已保存 ✓")
@@ -214,7 +380,14 @@ class Panel:
         p = st["presence"]
         m = st["machine"]
         if p["detected"]:
-            extra = "（已最小化，按设置继续计时）" if p["minimized"] else ""
+            # 状态行也必须跟两个开关的实际判据对齐：不写明“是否在计时”，用户会以为被多扣时间。
+            if p["minimized"]:
+                extra = "（已最小化，按设置继续计时）" if self.app.cfg.count_when_minimized else "（已最小化，不计时）"
+            elif not p["foreground"]:
+                extra = ("（不在前台，按设置继续计时）" if self.app.cfg.count_when_unfocused
+                         else "（不在前台，不计时）")
+            else:
+                extra = ""
             head = f"状态：检测到 Tabbit{extra} · 窗口 {p['windows']} 个 · 进程 {','.join(map(str, p['pids']))}"
         else:
             head = f"状态：{p['reason']}，未开始计时"
