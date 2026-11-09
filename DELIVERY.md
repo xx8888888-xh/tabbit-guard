@@ -113,10 +113,11 @@ Get-Content "$env:APPDATA\TabbitGuard\logs\boot-selfcheck.jsonl" -Tail 1
 
 - 独占全屏时，`docs/f11-int-*.png` 系列整屏截图中**没有出现提醒层**；`docs/f11-base-*.png` 是未打断的基线；
   `docs/f11-edge-*.png` 是边界时序；`docs/notify2-*.png` 是托盘气泡逐帧取证（始终未见气泡）。
-- 代码里已有“方案 A”：`overlay_topmost_fullscreen_sec`（`guard/config.py:60-63`）由
-  `guard/app.py:618-643` 在打断时调用 `winutil.exclusive_fullscreen_check`（`guard/winutil.py:187-259`），
-  只在“窗口矩形覆盖整屏 + 窗口类名白名单 + 任务栏不可见”三项同时成立时，把弹层临时置顶 N 秒。
-  **默认值是 0.0 = 关闭**，本轮没有开启，所以默认行为仍是非置顶、独占全屏下不可感知。
+- 代码里曾有“方案 A”：`overlay_topmost_fullscreen_sec` 由 `guard/app.py` 在打断时调用
+  `winutil.exclusive_fullscreen_check`，只在“窗口矩形覆盖整屏 + 窗口类名白名单 + 任务栏不可见”
+  三项同时成立时，把弹层临时置顶 N 秒。**该功能已按用户要求整体移除**（2026-11-09）：
+  置顶会抢 z 序/焦点、打扰用户正常使用电脑。现在改为提醒/锁定期间**持续把浏览器最小化并按住**
+  （只最小化，绝不关进程/关窗口），用户确认可查看后解除；提醒层本身非置顶、不抢焦点。
 - 交付时请如实告知使用者：**需要可靠提醒时，请用窗口态或普通最大化，不要用 F11 / 独占全屏。**
 - 本次实测只覆盖“独占全屏 + 默认非置顶”；普通窗口之间的遮挡按系统 z 序，不做“一定可见”的保证。
 
@@ -174,7 +175,7 @@ Get-Content "$env:APPDATA\TabbitGuard\logs\boot-selfcheck.jsonl" -Tail 1
 | 1 | `docs/DECISIONS.md` 路径 | 实际是根目录 `DECISIONS.md`；`docs/` 下没有该文件 | 路径错误 |
 | 2 | README §2/§3：固定 20 分钟，从“上次打断结束”重新起算 | 滑动 60 分钟窗口内累计 >1200 秒才打断；跨会话保留，只有自然打断才清窗口（`guard/machine.py:11-22`） | **核心口径已变**，旧文“20 分钟周期”会误导 |
 | 3 | README:3/109：只要浏览器开着就计时、最小化默认继续计时（`count_when_minimized=true`） | 默认 `False`；且要求前台 + 90 秒内有输入/媒体在播（`guard/config.py:26-30`） | 旧文会把“最小化/切走不计时”说反 |
-| 4 | README:141/403、§7：全屏层置顶、每秒 `HWND_TOPMOST` 重申、抢焦点、盖住任务栏 | 默认 `overlay_topmost=False`、`steal_focus=False`；不置顶时每秒只降级+读状态（`guard/config.py:59,64`、`guard/ui/web_host.py:424-438`） | **行为已改为非置顶**；独占全屏会被盖住（2.4） |
+| 4 | README:141/403、§7：全屏层置顶、每秒 `HWND_TOPMOST` 重申、抢焦点、盖住任务栏 | 置顶功能已整体移除：`overlay_topmost` / `overlay_topmost_fullscreen_sec` / `HWND_TOPMOST` 全部不存在；`steal_focus=False`；提醒期间持续最小化浏览器并按住（`guard/app.py` 的 `_suppress_scan`） | **行为已改为非置顶 + 最小化浏览器** |
 | 5 | README:202：Run 命令 `"<exe>" --hidden` | 实际 `"<exe>" --hidden --auto`（`run.py:289-300`）；`tools/verify_reinstall.ps1:15,403` 也要求含 `--auto` | 少了 `--auto` 会导致退出冷却/防复活判断失效，验收也会判红 |
 | 6 | README:211：源码自启写 `pythonw + run.py --hidden` | 实际同样带 `--auto`（`run.py:297-300`） | 同上 |
 | 7 | README 功能表：没有「我去学习 5 分钟锁定」、30 秒无视提醒、四类退出冷却 | 代码都有：`lock_min=5`、`interrupt_ignore_sec=30`、`guard/cooldown.py` 四类 `quit_reason` 分流 | 旧功能表不完整 |
@@ -218,15 +219,16 @@ Get-ScheduledTask -TaskName 'TabbitGuardBootSelfCheck' -ErrorAction SilentlyCont
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify_reinstall.ps1
 ```
 
-注意：`verify_reinstall.ps1` 第 8 项现在校验的是“**不置顶**”（`overlay_topmost=False` 且运行期窗口不带 topmost），
-这是当前设计，不是缺陷。
+注意：`verify_reinstall.ps1` 第 8 项现在校验的是“**不置顶**”（运行期窗口不带 topmost），
+这是当前设计（置顶功能已整体移除），不是缺陷。
 
 ---
 
 ## 6. 交付边界（本轮没做的事）
 
 - 没有改任何 `.py` / `.html` / 注册表 / 任务计划 / 窗口置顶状态。
-- 没有解决 2.4 的独占全屏不可感知问题：方案 A 已有实现但默认关闭（`overlay_topmost_fullscreen_sec=0.0`），本轮未开启。
+- 2.4 的独占全屏不可感知问题已改为“提醒期间把浏览器最小化并持续按住”解决（不再置顶、不抢焦点）；
+  方案 A 的临时置顶代码与配置已全部移除。
 - 没有重打包；安装目录仍是 2026-11-08 12:05 的构建。
 - 没有重跑 pytest / acceptance；文中测试数字均标注为历史存档。
 - 没有读取、删除、替换 `gate.dat`；没有替用户设置密码。

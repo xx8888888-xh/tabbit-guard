@@ -151,7 +151,6 @@ def run_round(idx: int, args) -> list[Row]:
         time_scale=scale,
         overlay_backend=args.backend,
         absent_end_sec=90,
-        overlay_topmost=bool(getattr(args, "topmost", False)),
     ).normalized()
     save_config(cfg, data_dir / "config.json")
 
@@ -514,8 +513,7 @@ def _scenario_env(name: str, args, *, monitor: str = "all") -> tuple[Path, float
     scale = float(args.interval) / (20 * 60.0)
     cfg = Config(interval_min=20.0, grace_min=5.0, time_scale=scale,
                  overlay_backend=args.backend, overlay_monitor=monitor,
-                 absent_end_sec=90,
-                 overlay_topmost=bool(getattr(args, "topmost", False))).normalized()
+                 absent_end_sec=90).normalized()
     save_config(cfg, data_dir / "config.json")
     return data_dir, float(args.interval), scale
 
@@ -2741,8 +2739,6 @@ def main(argv=None) -> int:
     ap.add_argument("--verbose", action="store_true", help="打印日志路径")
     ap.add_argument("--only", default="", help="只跑指定场景（逗号分隔，如 G,H）；指定后不跑主流程轮次")
     ap.add_argument("--exe", default="", help="用分发目录里的 TabbitGuard.exe 验收（不传则用源码）")
-    ap.add_argument("--topmost", action="store_true",
-                    help="以置顶模式验收（交付默认不置顶；不传则断言 Topmost=False）")
     args = ap.parse_args(argv)
 
     if args.exe and not Path(args.exe).exists():

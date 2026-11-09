@@ -1,5 +1,9 @@
 # 方案 A 验收记录：独占全屏临时置顶（2026-11-08 15:20:55）
 
+> **已废弃（2026-11-09）**：用户已要求取消置顶功能。`overlay_topmost` /
+> `overlay_topmost_fullscreen_sec` / `set_topmost_seconds` / `_apply_fullscreen_topmost`
+> 与对应工具已从代码中整体移除；本文件仅作历史存档，结论不再代表当前行为。
+
 - 受控窗口类名：`TabbitAcceptanceFake`（tools/fake_browser.py，未触碰真实浏览器）
 - 判定函数：`guard.winutil.exclusive_fullscreen_check`
 - z 序读法：`EnumWindows` 顺序，0 = 最上层、数值越小越靠上；同一时刻比较「打断层 z」与「全屏窗口 z」即知谁压谁。

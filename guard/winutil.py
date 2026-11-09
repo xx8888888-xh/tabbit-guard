@@ -1,4 +1,4 @@
-"""Windows 小工具：DPI 感知、虚拟桌面尺寸、窗口置顶/抢焦点。"""
+"""Windows 小工具：DPI 感知、虚拟桌面尺寸、窗口降级/最小化/抢焦点。"""
 from __future__ import annotations
 
 import ctypes
@@ -108,7 +108,7 @@ def is_topmost(hwnd: int) -> bool:
 
 
 # --------------------------------------------------------------------------- #
-# 方案 A 判定：浏览器是否「独占全屏」（三项全中才置顶，不确定按不安全处理）
+# 全屏判定：浏览器是否「独占全屏」（纯只读探测，供提醒通道选择与事件取证）
 # --------------------------------------------------------------------------- #
 def window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
     try:
@@ -184,12 +184,46 @@ def taskbars() -> list[int]:
     return found
 
 
+def top_level_windows(window_classes: list[str] | None = None) -> list[dict]:
+    """枚举可见顶层窗口（可按类名白名单过滤），供“提醒期间按住浏览器”扫描用。
+
+    返回 [{"hwnd", "class", "pid", "minimized"}]；只读，不动窗口。
+    """
+    try:
+        import win32gui
+        import win32process
+    except Exception:
+        return []
+    allowed = set(window_classes or ())
+    found: list[dict] = []
+
+    def _cb(hwnd, _extra) -> bool:
+        try:
+            if not win32gui.IsWindowVisible(hwnd):
+                return True
+            cls = win32gui.GetClassName(hwnd)
+            if allowed and cls not in allowed:
+                return True
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        except Exception:
+            return True
+        found.append({"hwnd": int(hwnd), "class": cls, "pid": int(pid),
+                      "minimized": is_minimized(int(hwnd))})
+        return True
+
+    try:
+        win32gui.EnumWindows(_cb, None)
+    except Exception:
+        return []
+    return found
+
+
 def exclusive_fullscreen_check(hwnd: int, window_classes: list[str] | None) -> dict:
-    """方案 A 的三项判定（纯只读，不动任何窗口）。
+    """独占全屏的三项判定（纯只读，不动任何窗口）。
 
     返回 {"ok": bool, "reason": str, "hwnd"/"class"/"rect"/"monitor"/"taskbar": 证据}。
     只有在「矩形覆盖整屏 + 类名命中白名单 + 任务栏不可见」三项都确定成立时 ok=True；
-    任何一项取不到数据/判断不了，都按不安全处理（ok=False，不置顶）。
+    任何一项取不到数据/判断不了，都按“不是独占全屏”处理（ok=False）。
     """
     ev: dict = {"hwnd": int(hwnd or 0), "class": "", "rect": None, "monitor": None,
                 "taskbar": None}
@@ -260,9 +294,9 @@ def exclusive_fullscreen_check(hwnd: int, window_classes: list[str] | None) -> d
 
 
 def flash_taskbar(hwnd: int, count: int = 3) -> None:
-    """任务栏/标题栏闪烁提醒（FLASHW_ALL | FLASHW_TIMERNOFG），**不抢焦点**。
+    """任务栏/标题栏闪烁（FLASHW_ALL | FLASHW_TIMERNOFG），**不抢焦点**。
 
-    不置顶之后，提醒靠这条 + 托盘气泡，而不是把窗口拉到最前面。
+    只是辅助；提醒的可见性由“把浏览器最小化并持续按住”保证。
     """
     if not hwnd:
         return

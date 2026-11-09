@@ -32,6 +32,11 @@ FLUSH_EVERY = 10.0
 # 锁定期重复弹出倒计时页的最小间隔：刚关掉这页就立刻再盖上来，会像“抢窗口”。
 # 只影响自动重弹；托盘里的恢复入口不受限制（那是用户主动要看）。
 LOCK_REENTRY_GAP = 5.0
+# 提醒/锁定期间的浏览器压制：只在这一小段启用 200ms 小间隔扫描（tick 的 500ms 太慢，
+# 用户点回浏览器后能空出可浏览的窗口）；非提醒时段完全不跑。
+SUPPRESS_SCAN_MS = 200
+# 压制动作的日志节流：同一窗口 2 秒内只记一条，避免“连续最小化”刷出事件风暴。
+SUPPRESS_EVENT_GAP = 2.0
 
 
 class GuardApp:
@@ -69,6 +74,13 @@ class GuardApp:
         self._remind_pending: dict | None = None
         self._fs_probe_at = 0.0         # 上一次查询 SHQueryUserNotificationState 的时刻（节流）
         self._minimize_at = 0.0         # 上一次最小化浏览器的时刻（避免同一秒反复 minimize）
+        # 提醒期间的“按住浏览器”：phase=interrupt/locked 时 200ms 扫一遍，见还原就压回去
+        self._suppress_on = False
+        self._suppress_job = None
+        self._suppress_at = 0.0
+        self._suppress_count = 0
+        self._suppress_try_at: dict[int, float] = {}
+        self._suppress_log_at: dict[int, float] = {}
         self._web_warm: object | None = None
         self._warm_lock = threading.Lock()
         self._warm_started = False
@@ -382,6 +394,9 @@ class GuardApp:
                                    minimized=bool(presence.all_minimized))
                     self.show_lock()
 
+            # 提醒/锁定在屏时把浏览器按住；阶段一离开（确认可看/解锁/退出）立即停手
+            self._sync_suppression()
+
             # 提前 45s 预热（真机：到点前 45s 拉起 WebView2，正常 1–3s 完成；机器繁忙时也能赶在
             # 打断前就绪，避免到点时主线程被冷启动卡住）。不在计时/无 Tabbit 时预热，收起即销毁。
             remain = self.machine.next_interrupt_in()
@@ -654,8 +669,8 @@ class GuardApp:
         self.log.info("打断 #%d：后端=%s", self.overlay_count, backend)
         self._notify("该休息啦～", f"你在 Tabbit 里已经待了 {human_duration(self.machine.session_watched)}")
         self._capture_interrupt_shot()
-        self._apply_fullscreen_topmost()
         self._on_interrupt_shown()
+        self._start_suppression()
 
     def _fullscreen_probe(self) -> tuple[bool, int | None, dict]:
         """当前是否被全屏压住：SHQueryUserNotificationState 为主，窗口全屏判定做旁证。
@@ -747,32 +762,121 @@ class GuardApp:
         self._toast_async(str(pending.get("title") or "该休息啦～"), message,
                           silent=False, reason=f"deferred:{reason}")
 
-    def _apply_fullscreen_topmost(self) -> None:
-        """方案 A：只有独占全屏才临时置顶 N 秒；默认 0 = 完全不走这条分支。"""
+    # ------------------------------------------------------- 提醒期间按住浏览器
+    def _suppression_active(self) -> bool:
+        """只在“提醒在屏/锁定禁看”这段时间压制；确认可看或解锁后立刻失效。"""
+        return (not self._quitting
+                and not self.suspended
+                and self.machine.phase in (Phase.INTERRUPT, Phase.LOCKED))
+
+    def _start_suppression(self) -> None:
+        """提醒层/锁定层出现：立即开一轮，并按 200ms 节奏持续按住浏览器。"""
+        self._sync_suppression()
+        self._schedule_suppress_tick()
+
+    def _schedule_suppress_tick(self) -> None:
+        if self._suppress_job is not None or not self._suppression_active():
+            return
         try:
-            sec = float(getattr(self.cfg, "overlay_topmost_fullscreen_sec", 0.0) or 0.0)
+            self._suppress_job = self.root.after(SUPPRESS_SCAN_MS, self._suppress_tick)
         except Exception:
-            sec = 0.0
-        if sec <= 0 or bool(getattr(self.cfg, "overlay_topmost", False)):
+            self._suppress_job = None
+
+    def _suppress_tick(self) -> None:
+        self._suppress_job = None
+        try:
+            self._sync_suppression()
+            if self._suppression_active():
+                self._suppress_scan()
+        except Exception:
+            self.log.exception("浏览器压制扫描失败")
+        finally:
+            self._schedule_suppress_tick()
+
+    def _sync_suppression(self) -> None:
+        active = self._suppression_active()
+        if active == self._suppress_on:
             return
-        if self.overlay is None or not hasattr(self.overlay, "set_topmost_seconds"):
+        self._suppress_on = active
+        if active:
+            self._suppress_at = 0.0
+            self._suppress_count = 0
+            self._suppress_try_at.clear()
+            self._suppress_log_at.clear()
+            self.store.log("browser_suppress_start", phase=self.machine.phase.value)
+            self._schedule_suppress_tick()
             return
+        self.store.log("browser_suppress_end", phase=self.machine.phase.value,
+                       minimized=self._suppress_count)
+        self._suppress_try_at.clear()
+        self._suppress_log_at.clear()
+        job, self._suppress_job = self._suppress_job, None
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+
+    def _suppress_targets(self) -> list[int]:
+        """所有“现在不该让用户看的”浏览器顶层窗口（含新开的窗口）。"""
         from . import winutil
 
-        hwnd = int(getattr(self._last_status, "window_hwnd", 0) or 0)
-        gate = winutil.exclusive_fullscreen_check(hwnd, self.cfg.window_classes)
-        self.store.log("overlay_topmost_gate", ok=bool(gate.get("ok")),
-                       reason=gate.get("reason"), hwnd=gate.get("hwnd"),
-                       cls=gate.get("class"), rect=gate.get("rect"),
-                       monitor=gate.get("monitor"), taskbar=gate.get("taskbar"))
-        if not gate.get("ok"):
+        status = self._last_status
+        pids = {int(p) for p in (getattr(status, "pids", ()) or ()) if p}
+        ov = self.overlay
+        ov_hwnd = int(getattr(ov, "hwnd", 0) or 0) if ov is not None else 0
+        own = {os.getpid()}
+        if ov is not None:
+            own.add(int(getattr(getattr(ov, "proc", None), "pid", 0) or 0))
+        out: list[int] = []
+        seen: set[int] = set()
+        if pids:
+            # 有真实进程名单时才按类名全量枚举：捕捉“新开的浏览器窗口”和“被还原的窗口”。
+            try:
+                for win in winutil.top_level_windows(self.cfg.window_classes):
+                    hwnd = int(win["hwnd"])
+                    pid = int(win["pid"])
+                    if hwnd in seen or hwnd == ov_hwnd or pid in own or pid not in pids:
+                        continue
+                    seen.add(hwnd)
+                    out.append(hwnd)
+            except Exception:
+                pass
+        # 名单缺失时只动“已确认是浏览器”的窗口，绝不按类名误伤别的程序。
+        for hwnd in (self._browser_hwnd(), int(getattr(status, "window_hwnd", 0) or 0)):
+            if hwnd and hwnd not in seen and hwnd != ov_hwnd and winutil.window_alive(hwnd):
+                seen.add(hwnd)
+                out.append(hwnd)
+        return out
+
+    def _suppress_scan(self) -> None:
+        """扫一遍：只要是未最小化的浏览器窗口，就压回任务栏（绝不关窗口/杀进程）。"""
+        from . import winutil
+
+        now = time.monotonic()
+        if now - self._suppress_at < SUPPRESS_SCAN_MS / 1000.0:
             return
-        try:
-            self.overlay.set_topmost_seconds(sec)
-            self.store.log("overlay_topmost_temp", seconds=sec, hwnd=hwnd)
-        except Exception as exc:
-            self.store.log("overlay_topmost_temp_failed",
-                           reason=f"{type(exc).__name__}: {exc}")
+        self._suppress_at = now
+        for hwnd in self._suppress_targets():
+            try:
+                # 已经最小化：什么都不做（幂等，不产生事件）
+                if winutil.is_minimized(hwnd):
+                    continue
+                if now - self._suppress_try_at.get(hwnd, 0.0) < 0.4:
+                    continue
+                self._suppress_try_at[hwnd] = now
+                ok = bool(winutil.minimize_window(hwnd))
+            except Exception:
+                continue
+            if ok:
+                self._suppress_count += 1
+            # 同一窗口 2 秒内只记一条：连续压制不长出事件风暴
+            if now - self._suppress_log_at.get(hwnd, 0.0) < SUPPRESS_EVENT_GAP:
+                continue
+            self._suppress_log_at[hwnd] = now
+            self.store.log("browser_suppress", hwnd=hwnd, ok=ok,
+                           phase=self.machine.phase.value,
+                           count=self._suppress_count)
 
     def _log_overlay_title(self, backend: str) -> None:
         """运行期证据：标题原样（repr）+ 实际后端，web/tk 各记各的，验收据此判定乱码。"""
@@ -790,7 +894,7 @@ class GuardApp:
                       self.machine.remaining_cycle_allowance())
         self.store.log("lock_layer_shown", lock_left=round(self.machine.lock_left, 1),
                        allowance=round(self.machine.remaining_cycle_allowance(), 1))
-        self._apply_fullscreen_topmost()
+        self._start_suppression()
 
     def _finish_lock_period(self) -> None:
         """5 分钟禁看期结束：如果倒计时页还开着，收层并把浏览器还给用户。"""
@@ -881,7 +985,7 @@ class GuardApp:
 
                 # 预热在后台线程里等，不卡界面；给 45s，机器繁忙/首次冷启动也能拉起来
                 ov = WebOverlay(None, bounds=winutil.overlay_bounds(self.cfg.overlay_monitor),
-                                start_timeout=45.0, on_top=bool(self.cfg.overlay_topmost))
+                                start_timeout=45.0)
                 with self._warm_lock:
                     if self._quitting:
                         ov.close()
@@ -1709,6 +1813,8 @@ class GuardApp:
                     "tray": bool(self.tray is not None and getattr(self.tray, "alive", True)),
                     "tray_title": getattr(self, "_tray_title", "Tabbit Guard"),
                     "remind_pending": bool(self._remind_pending),
+                    "suppressing": bool(self._suppress_on),
+                    "suppressed_count": int(self._suppress_count),
                     "diagnostics": {"last_export": self.last_export, "note": self.diagnostics_note}},
             "system": {"suspended": self.suspended, "reason": self.suspend_reason,
                        "listener": bool(self.power_listener and self.power_listener.alive()),
@@ -1777,6 +1883,12 @@ class GuardApp:
             self.request_quit("shutdown")
             return
         self._quitting = True
+        job, self._suppress_job = self._suppress_job, None
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
         self.close_gate()
         self.close_overlay(wait=True)
         self._close_warm(wait=True)

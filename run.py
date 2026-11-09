@@ -553,7 +553,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--web-host", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--html", default="", help=argparse.SUPPRESS)
     parser.add_argument("--bounds", default="0,0,0,0", help=argparse.SUPPRESS)
-    parser.add_argument("--topmost", type=int, default=None, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     no_args = not (argv if argv is not None else sys.argv[1:])
 
@@ -563,12 +562,9 @@ def main(argv: list[str] | None = None) -> int:
         extra = ["--bounds", args.bounds]
         if args.html:
             extra = ["--html", args.html] + extra
-        # 这两个参数必须原样转给宿主：--probe 是渲染自检入口（漏掉会让自检永远等不到
-        # probe 事件、构建卡在 150s 超时）；--topmost 是配置 overlay_topmost 的唯一通路。
+        # --probe 是渲染自检入口（漏掉会让自检永远等不到 probe 事件、构建卡在 150s 超时）
         if args.probe:
             extra += ["--probe"]
-        if args.topmost is not None:
-            extra += ["--topmost", str(args.topmost)]
         return web_host_main(extra)
 
     if args.data_dir:

@@ -579,7 +579,6 @@ class LiveApp:
         cfg.window_classes = [FakeBrowser.CLASS]
         cfg.overlay_backend = "web"
         cfg.render_selfcheck = False
-        cfg.overlay_topmost = False
         cfg.steal_focus = False
         cfg.dev_exit = True
         cfg.time_scale = self.scale

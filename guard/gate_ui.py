@@ -94,7 +94,7 @@ class AuthWindow:
         self.root.configure(bg=CREAM)
         self.root.resizable(False, False)
         self.root.geometry("440x340")
-        # 测试阶段不置顶：密码窗只做普通窗口，靠 lift + 键盘焦点，不压在其他程序之上
+        # 密码窗不置顶：只做普通窗口，靠 lift + 键盘焦点，不压在其他程序之上
         self.root.attributes("-topmost", False)
         self.root.protocol("WM_DELETE_WINDOW", lambda: self.close("close"))
         self.root.bind("<Escape>", lambda _e: self.close("esc"))

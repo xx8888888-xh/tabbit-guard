@@ -109,7 +109,6 @@ def _open_streams():
 _STDIN, _STDOUT, _STDERR = _open_streams()
 
 _user32 = ctypes.WinDLL("user32", use_last_error=True)
-HWND_TOPMOST = ctypes.c_void_p(-1)
 HWND_NOTOPMOST = ctypes.c_void_p(-2)
 SWP_SHOWWINDOW = 0x0040
 SWP_NOACTIVATE = 0x0010
@@ -324,8 +323,7 @@ class Bridge:
 
 
 class Host:
-    def __init__(self, html: Path, bounds: tuple[int, int, int, int], probe: bool = False,
-                 on_top: bool | None = None) -> None:
+    def __init__(self, html: Path, bounds: tuple[int, int, int, int], probe: bool = False) -> None:
         self.html = html
         self.bounds = bounds
         self.probe = probe
@@ -339,11 +337,6 @@ class Host:
         self._allow_close = False
         self._visible = False
         self.title = "TabbitGuardOverlay"
-        # 测试阶段默认不置顶、不抢焦点。置顶能力只保留给配置 overlay_topmost
-        # 经 `--topmost 1` 显式开启；不再认环境变量，避免测试机上被残留变量偷偷置顶。
-        self.on_top = bool(on_top)
-        # 方案 A：独占全屏时只临时置顶，到点由 _pin 自动降级（不抢焦点）。
-        self._topmost_until = 0.0
 
     # ------------------------------------------------------------------ 生命周期
     def hide_now(self) -> None:
@@ -364,10 +357,11 @@ class Host:
         vx, vy, vw, vh = self.bounds
         url = self.html.as_uri()
         log(f"start: html={self.html} bounds={self.bounds}")
+        # 始终非置顶、不抢焦点：提醒的可见性靠“把浏览器最小化”保证，不靠抢 z 序。
         self.window = webview.create_window(
             self.title, url, x=vx, y=vy, width=vw, height=vh,
-            frameless=True, easy_drag=False, on_top=self.on_top, resizable=False,
-            focus=self.on_top, background_color="#000000", text_select=False,
+            frameless=True, easy_drag=False, on_top=False, resizable=False,
+            focus=False, background_color="#000000", text_select=False,
             hidden=True, js_api=self.bridge,
         )
         # 拦截 Alt+F4 / window.close 等“关窗=逃跑”的旁路：只能由主程序用 close 命令销毁
@@ -468,31 +462,23 @@ class Host:
         emit(event="native_close_blocked")
         return False
 
-    def _want_top(self) -> bool:
-        """永久置顶开关，或方案 A 的临时置顶未到期。"""
-        return self.on_top or time.monotonic() < self._topmost_until
-
     def _pin(self) -> None:
+        """把窗口放在指定位置，并始终降级为非置顶（不抢 z 序）。"""
         if not self.hwnd:
             self.hwnd = find_hwnd(self.title)
         if not self.hwnd:
             return
         vx, vy, vw, vh = self.bounds
-        # 置顶只在配置显式开启 / 独占全屏临时窗口内生效；其余时间降回普通层叠窗口，
-        # Alt+Tab / 任务栏都能越过它。
-        target = HWND_TOPMOST if self._want_top() else HWND_NOTOPMOST
-        _user32.SetWindowPos(wt.HWND(self.hwnd), target, vx, vy, vw, vh,
+        _user32.SetWindowPos(wt.HWND(self.hwnd), HWND_NOTOPMOST, vx, vy, vw, vh,
                              SWP_SHOWWINDOW | SWP_NOACTIVATE)
 
     def _restore_focus(self, prev_fg: int) -> None:
-        """测试阶段默认不置顶：弹层只显示、不抢焦点，把前台还给原来的窗口。"""
+        """弹层只显示、不抢焦点：出现后把前台还给原来的窗口。"""
         try:
             from guard import winutil
         except Exception:
             return
-        if self.on_top:
-            winutil.force_foreground(self.hwnd)
-        elif prev_fg and prev_fg != self.hwnd:
+        if prev_fg and prev_fg != self.hwnd:
             winutil.force_foreground(prev_fg)
 
     def _flash(self) -> None:
@@ -516,12 +502,7 @@ class Host:
             if self._visible:
                 try:
                     self._pin()
-                    if self.on_top:
-                        if _user32.GetForegroundWindow() != self.hwnd:
-                            from guard import winutil
-
-                            winutil.force_foreground(self.hwnd)
-                    # 非置顶路径：每秒只做“降级 + 读状态”，绝不抢前台
+                    # 只做“降级 + 读状态”，绝不抢前台
                     fg = _user32.GetForegroundWindow() == self.hwnd
                     if last_fg is None or fg != last_fg:
                         last_fg = fg
@@ -597,7 +578,7 @@ class Host:
             time.sleep(0.15)
             self._pin()
             self._restore_focus(prev_fg)
-            log("show: pinned(non-topmost)" + (" foreground" if self.on_top else ""))
+            log("show: pinned(non-topmost)")
             self._flash()
             emit(event="shown", hwnd=self.hwnd, rect=rect_of(self.hwnd),
                  topmost=is_topmost(self.hwnd),
@@ -612,19 +593,6 @@ class Host:
                 emit(event="shown", hwnd=self.hwnd, rect=rect_of(self.hwnd),
                      topmost=is_topmost(self.hwnd),
                      foreground=_user32.GetForegroundWindow() == self.hwnd, bounds=list(self.bounds))
-        elif name == "topmost":
-            # 方案 A：临时置顶 N 秒；到期后 _pin/_enforce_loop 自动降回 NOTOPMOST。
-            try:
-                sec = float(cmd.get("seconds", 0) or 0)
-            except Exception:
-                sec = 0.0
-            if sec <= 0:
-                emit(event="error", message="topmost 秒数非法")
-                return
-            self._topmost_until = time.monotonic() + sec
-            self._pin()
-            log(f"topmost: temp {sec:.1f}s hwnd={self.hwnd}")
-            emit(event="topmost", seconds=sec, topmost=is_topmost(self.hwnd), hwnd=self.hwnd)
         elif name == "hide":
             self._visible = False
             log("hide: js start")
@@ -738,16 +706,13 @@ def main(argv=None) -> int:
     ap.add_argument("--bounds", default="0,0,1920,1080")
     # 自检探针：建窗后按真实字体渲染一段已知中文，回报字体/字形/DPI，然后自己退出。
     ap.add_argument("--probe", action="store_true")
-    # 置顶开关：默认关（0）；只有配置 overlay_topmost=true 时才由父进程传 1。
-    ap.add_argument("--topmost", type=int, default=None)
     args = ap.parse_args(argv)
     vx, vy, vw, vh = (int(x) for x in args.bounds.split(","))
     try:
         _user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     except Exception:
         pass
-    on_top = None if args.topmost is None else bool(int(args.topmost))
-    Host(Path(args.html), (vx, vy, vw, vh), probe=bool(args.probe), on_top=on_top).start()
+    Host(Path(args.html), (vx, vy, vw, vh), probe=bool(args.probe)).start()
     return 0
 
 

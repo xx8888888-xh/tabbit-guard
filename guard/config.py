@@ -57,16 +57,11 @@ class Config:
     # 开发者退出：右下角固定按钮，点击直接结束守门进程（绕过锁定/倒计时）。
     # 临时开发口，默认开；关掉后按钮不渲染、热区也不存在。
     dev_exit: bool = True
-    # 测试阶段（默认）：全屏层不置顶、不抢焦点、不阻断 Alt+Tab。
-    # 需要提醒时靠任务栏闪烁 + 气泡，而不是压在最上层。
-    overlay_topmost: bool = False
-    # 方案 A：浏览器独占全屏时，只把打断层临时置顶这么多秒，随后立刻降级回非置顶。
-    # 0 = 关（默认，行为与从现在完全一致）。开启后还必须同时满足三项：
-    # 窗口矩形覆盖整屏 + 窗口类名在白名单内 + 任务栏不可见；判定不确定一律不置顶。
-    overlay_topmost_fullscreen_sec: float = 0.0
+    # 全屏层不置顶、不抢焦点、不阻断 Alt+Tab（置顶功能已整体移除）。
+    # 提醒的可见性靠“把浏览器最小化并按回去”保证，不靠抢 z 序。
     steal_focus: bool = False
     # 打断界面亮出来之后，用户不理它、继续在前台看浏览器多久，就按「我去学习」处理
-    # （最小化浏览器 + 5 分钟禁看）。不置顶之后必须靠这条堵住「不管提示＝随便看」。
+    # （最小化浏览器 + 5 分钟禁看）。
     interrupt_ignore_sec: float = 30.0
     # 启动自检里的「窗口/全屏两种尺寸真渲染一遍」：默认开；关掉只做静态检查
     render_selfcheck: bool = True
@@ -91,7 +86,6 @@ class Config:
         c.time_scale = float(min(max(c.time_scale, 0.001), 10.0))
         c.background_blur = float(min(max(c.background_blur, 0.0), 12.0))
         c.interrupt_ignore_sec = float(min(max(c.interrupt_ignore_sec, 0.0), 600.0))
-        c.overlay_topmost_fullscreen_sec = float(min(max(c.overlay_topmost_fullscreen_sec, 0.0), 600.0))
         return c
 
     # ---- 秒级换算（已应用 time_scale）----

@@ -6,7 +6,8 @@
    这里的用例把标题按**码点**回传（纯 ASCII 数字），绕开抵消，坏了一次就红。
    旧实现下这条会拿到「鍏堝仠…」那串码点。
 
-2) 测试阶段不许置顶：app 代码里不能残留 TopMost / WS_EX_TOPMOST 调用点。
+2) 置顶功能已按用户要求整体移除：配置、命令、宿主开关与 all-call 都不许留残留，
+   `_pin` 无条件降级为非置顶；提醒可见性改由“把浏览器最小化”保证。
 """
 from __future__ import annotations
 
@@ -65,41 +66,39 @@ def test_stdin_title_survives_utf8_host() -> None:
     assert cps == [ord(c) for c in TITLE], got
 
 
-def test_topmost_is_config_gated_off_by_default(monkeypatch) -> None:
-    """默认不置顶；能力保留，只有配置 overlay_topmost=True 时才传给宿主。"""
+def test_topmost_feature_is_removed() -> None:
+    """置顶功能整体移除：不留配置项、不留命令行开关、不留调用路径。"""
     from guard.config import Config
     from guard.ui import web_overlay
-    from guard.ui.web_host import Host
 
-    assert Config().overlay_topmost is False
+    cfg = Config()
+    assert not hasattr(cfg, "overlay_topmost")
+    assert not hasattr(cfg, "overlay_topmost_fullscreen_sec")
+
     cmd = web_overlay._host_command(Path("x.html"), (0, 0, 100, 100))
     assert "--topmost" not in cmd, cmd
-    cmd_on = web_overlay._host_command(Path("x.html"), (0, 0, 100, 100), on_top=True)
-    assert cmd_on[-2:] == ["--topmost", "1"], cmd_on
 
-    monkeypatch.delenv("TABBIT_GUARD_ON_TOP", raising=False)
-    assert Host(Path("x.html"), (0, 0, 100, 100)).on_top is False
-    assert Host(Path("x.html"), (0, 0, 100, 100), on_top=True).on_top is True
-
-
-def test_pin_never_hardcodes_topmost() -> None:
-    """禁止无条件置顶：`_pin` 必须按 self._want_top() 选择 TOPMOST/NOTOPMOST。"""
-    text = (ROOT / "guard" / "ui" / "web_host.py").read_text(encoding="utf-8")
-    assert "target = HWND_TOPMOST if self._want_top() else HWND_NOTOPMOST" in text
-    assert "def _want_top(self) -> bool:" in text
     for path in (ROOT / "guard").rglob("*.py"):
-        if path.name == "web_host.py":
-            continue
-        assert "HWND_TOPMOST" not in path.read_text(encoding="utf-8", errors="replace"), path
+        text = path.read_text(encoding="utf-8", errors="replace")
+        assert "HWND_TOPMOST" not in text, path
+        assert "overlay_topmost" not in text, path
+        assert "set_topmost_seconds" not in text, path
+        assert "_want_top" not in text, path
 
 
-def test_fullscreen_topmost_is_off_by_default() -> None:
-    """方案 A 默认关闭：0 秒 = 完全不走临时置顶分支。"""
-    from guard.config import Config
+def test_pin_always_sets_notopmost() -> None:
+    """`_pin` 无条件 NOTOPMOST：不抢 z 序，也不抢焦点。"""
+    text = (ROOT / "guard" / "ui" / "web_host.py").read_text(encoding="utf-8")
+    assert "HWND_NOTOPMOST, vx, vy, vw, vh" in text
+    assert "on_top=False" in text
+    assert "focus=False" in text
 
-    assert Config().overlay_topmost_fullscreen_sec == 0.0
-    assert Config(overlay_topmost_fullscreen_sec=-5).normalized().overlay_topmost_fullscreen_sec == 0.0
-    assert Config(overlay_topmost_fullscreen_sec=10).normalized().overlay_topmost_fullscreen_sec == 10.0
+
+def test_app_has_no_topmost_branch() -> None:
+    """app 里不许再有“独占全屏就临时置顶”的分支。"""
+    text = (ROOT / "guard" / "app.py").read_text(encoding="utf-8")
+    assert "_apply_fullscreen_topmost" not in text
+    assert "overlay_topmost" not in text
 
 
 def test_page_dev_exit_dismiss_reach_main_app(monkeypatch) -> None:

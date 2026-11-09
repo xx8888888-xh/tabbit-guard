@@ -597,7 +597,7 @@ try {
 }
 
 # =====================================================================
-# 8) 不置顶：配置项 overlay_topmost 必须 False；有窗口时再验运行时 Topmost
+# 8) 不置顶：置顶功能已整体移除，配置里不应再有 overlay_topmost* 键；运行期窗口不得 Topmost
 # =====================================================================
 try {
   $cfgPath = Join-Path $DataDir 'config.json'
@@ -605,13 +605,12 @@ try {
   $cfgNote = ''
   $cfgOk = $true
   if ($null -eq $cfg) {
+    $cfgNote = "config.json 读不到，跳过键检查（运行期 Topmost 仍需为 0）"
+  } elseif ($null -ne $cfg.PSObject.Properties['overlay_topmost'] -or $null -ne $cfg.PSObject.Properties['overlay_topmost_fullscreen_sec']) {
     $cfgOk = $false
-    $cfgNote = "config.json 读不到"
-  } elseif ($null -ne $cfg.PSObject.Properties['overlay_topmost']) {
-    $cfgOk = ($cfg.overlay_topmost -eq $false)
-    $cfgNote = "overlay_topmost=$($cfg.overlay_topmost)"
+    $cfgNote = "配置里仍存在已移除的置顶键（overlay_topmost*）"
   } else {
-    $cfgNote = "config.json 无该键，有效值取代码默认 False (guard/config.py)"
+    $cfgNote = "配置无置顶键（置顶功能已整体移除）"
   }
 
   $pids = @()

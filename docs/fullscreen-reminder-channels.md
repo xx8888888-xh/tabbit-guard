@@ -3,7 +3,7 @@
 - 日期：2026-11-08
 - 环境：Windows 10 Pro 22H2 · 10.0.19045.7184 · 单/多显示器待记录
 - 性质：**纯调研**。本文未实施任何 POC、未改任何配置、未触碰系统设置；所有结论均为只读分析 + 官方文档 + 本仓库既有实测证据。
-- 关联证据（同目录）：[f11-kiosk/](./f11-kiosk)、[f11-flash-tb-0.png](./f11-flash-tb-0.png)、[notify2-0..8.png](./notify2-0.png)、[fullscreen-overlay-covered.png](./fullscreen-overlay-covered.png)、[acceptance-topmost-fullscreen.md](./acceptance-topmost-fullscreen.md)
+- 关联证据（同目录）：[f11-kiosk/](./f11-kiosk)、[f11-flash-tb-0.png](./f11-flash-tb-0.png)、[notify2-0..8.png](./notify2-0.png)、[fullscreen-overlay-covered.png](./fullscreen-overlay-covered.png)、[acceptance-topmost-fullscreen.md](./acceptance-topmost-fullscreen.md)（方案 A 失败记录，已废弃）
 
 ---
 
@@ -21,6 +21,21 @@
 推荐理由：它工作在 **Shell 通知层**，与任务栏、窗口 z 序、前台焦点全部解耦，因此对 `F11` / `--start-fullscreen` / `--kiosk` 表现一致；**不置顶、不抢焦点、不改系统设置、无需签名/管理员**（桌面 AUMID 路径）；且投递结果可被 `History.GetHistory` / UIA 观测，便于验收。
 
 最大的未知：`urgent` 在 Windows 10 19045 上对 **非打包 Win32 进程**是否真的突破“使用全屏应用时”的专注助手自动规则。文档存在版本/门控歧义，必须按 §6 实测确认，不能直接写进产品承诺。
+
+### 0.1 最终落地（2026-11-09 更新）：取消置顶，改为“把浏览器最小化并按住”
+
+- **放弃置顶**（含本文 §2.1 提到的“全屏时临时置顶”方案 A）。原因：置顶会抢 z 序与前台焦点，
+  打断用户正常使用电脑；用户随后明确要求取消这个功能。因此 `overlay_topmost` /
+  `overlay_topmost_fullscreen_sec` / `set_topmost_seconds` / `_apply_fullscreen_topmost` /
+  `_want_top` 与 `--topmost` 参数已从代码与配置中**整体移除**（不是默认值改 false）。
+- **新机制**：提醒/锁定期间（`phase=interrupt` / 锁定层在屏时）持续压制浏览器——检测到浏览器窗口
+  被还原、被重新拉到前台、或新开顶层窗口，就再次最小化；**只最小化，绝不关进程/关窗口、
+  不发 `WM_CLOSE`、不杀进程**。用户确认“可以查看了”（走原有延长/密码/三问路径）后解除压制。
+- 压制扫描只在提醒/锁定期间启用（200ms 一次），非提醒时段完全不碰用户窗口；同一窗口的压制动作
+  做 0.4s 重试节流 + 2s 日志节流，幂等可重入，不会刷事件风暴。
+- 提醒层本身仍是非置顶、不抢焦点，文字/按钮照常可点；可见性由“浏览器被按下去后桌面自然露出提醒页”
+  保证，不退回托盘气泡/闪任务栏这类弱提示。证据：真机事件日志中的 `browser_suppress*` /
+  `reminder_shown` 与同批截图。
 
 ---
 
@@ -44,7 +59,7 @@
 - Chromium 全屏在 `ui/views/win/fullscreen_handler.cc` 里用 `SetWindowPos(..., SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)`，**不设 `WS_EX_TOPMOST`**；同时调用 `ITaskbarList2::MarkFullscreenWindow` 通知 Shell“我全屏了”。
 - Shell 收到后把任务栏压到屏幕外/不可见，并把该前台全屏窗口维持在**普通 z 序带顶端**。
 - 后台进程新建的非置顶窗口不会成为前台，因而被插入到该全屏窗口**之下**——即使调用 `SetWindowPos(HWND_TOP, SWP_NOACTIVATE)` 也难以稳定压过（实测 `overlay=8` / `competitor=7` 均被盖：[fullscreen-overlay-covered.png](./fullscreen-overlay-covered.png)、[acceptance-topmost-fullscreen.md](./acceptance-topmost-fullscreen.md) 的 `FAIL — off_default_tk`）。
-- 结论：在“不置顶 + 不抢前台”前提下，**普通窗口层无法覆盖前台全屏**。这也解释了 `--start-fullscreen` 与 `--kiosk` 表现相同。
+- 结论：在“不置顶 + 不抢前台”前提下，**普通窗口层无法覆盖前台全屏**。这也解释了 `--start-fullscreen` 与 `--kiosk` 表现相同；正因如此，最终方案改为“把浏览器最小化并按住”，而不是试图覆盖它（见 §0.1）。
 
 ### 2.2 托盘气泡 8 秒零变化（ToastEnabled 0/1 都一样）
 
@@ -342,4 +357,4 @@ Toast 由 Shell 绘制，`guard` 侧只调用通知 API、不创建任何可见�
 - Flash 逐帧：[f11-flash-tb-0.png](./f11-flash-tb-0.png) ~ [f11-flash-tb-5.png](./f11-flash-tb-5.png)、[f11-flash-top-0.png](./f11-flash-top-0.png) ~ [f11-flash-top-5.png](./f11-flash-top-5.png)
 - 托盘气泡逐帧：[notify2-0.png](./notify2-0.png) ~ [notify2-8.png](./notify2-8.png)、[notify-base-br.png](./notify-base-br.png)
 - kiosk 行为：[f11-kiosk/](./f11-kiosk)
-- 方案 A 验收失败记录：[acceptance-topmost-fullscreen.md](./acceptance-topmost-fullscreen.md) / [.json](./acceptance-topmost-fullscreen.json)
+- 方案 A 验收失败记录：[acceptance-topmost-fullscreen.md](./acceptance-topmost-fullscreen.md) / [.json](./acceptance-topmost-fullscreen.json)（已废弃：置顶功能已整体移除，仅作历史存档）
