@@ -81,6 +81,8 @@ class GuardApp:
         self._suppress_count = 0
         self._suppress_try_at: dict[int, float] = {}
         self._suppress_log_at: dict[int, float] = {}
+        # pid → 是否浏览器（按 exe 名兜底判定，压制期内缓存，启停时清空）
+        self._suppress_pid_named: dict[int, bool] = {}
         self._web_warm: object | None = None
         self._warm_lock = threading.Lock()
         self._warm_started = False
@@ -803,6 +805,7 @@ class GuardApp:
             self._suppress_count = 0
             self._suppress_try_at.clear()
             self._suppress_log_at.clear()
+            self._suppress_pid_named.clear()
             self.store.log("browser_suppress_start", phase=self.machine.phase.value)
             self._schedule_suppress_tick()
             return
@@ -810,6 +813,7 @@ class GuardApp:
                        minimized=self._suppress_count)
         self._suppress_try_at.clear()
         self._suppress_log_at.clear()
+        self._suppress_pid_named.clear()
         job, self._suppress_job = self._suppress_job, None
         if job is not None:
             try:
@@ -818,11 +822,19 @@ class GuardApp:
                 pass
 
     def _suppress_targets(self) -> list[int]:
-        """所有“现在不该让用户看的”浏览器顶层窗口（含新开的窗口）。"""
+        """所有“现在不该让用户看的”浏览器顶层窗口（含新开的窗口）。
+
+        **按进程归属判定，不按类名白名单判定**：检测器给出的浏览器 pid 最可靠；
+        pid 名单缺失/过期时，用窗口所属进程的可执行文件名兜底（`exe_path` 的文件名
+        命中 `cfg.process_names`）。实测 Tabbit 除 `Chrome_WidgetWin_1` 外还会出现
+        `Chrome_WidgetWin_0` 等类名，只按类名白名单会漏掉真窗口 → 最小化失效。
+        """
         from . import winutil
+        from .detect import exe_path, normalize_process_name
 
         status = self._last_status
         pids = {int(p) for p in (getattr(status, "pids", ()) or ()) if p}
+        names = {normalize_process_name(n) for n in self.cfg.process_names}
         ov = self.overlay
         ov_hwnd = int(getattr(ov, "hwnd", 0) or 0) if ov is not None else 0
         own = {os.getpid()}
@@ -830,19 +842,31 @@ class GuardApp:
             own.add(int(getattr(getattr(ov, "proc", None), "pid", 0) or 0))
         out: list[int] = []
         seen: set[int] = set()
-        if pids:
-            # 有真实进程名单时才按类名全量枚举：捕捉“新开的浏览器窗口”和“被还原的窗口”。
-            try:
-                for win in winutil.top_level_windows(self.cfg.window_classes):
-                    hwnd = int(win["hwnd"])
-                    pid = int(win["pid"])
-                    if hwnd in seen or hwnd == ov_hwnd or pid in own or pid not in pids:
-                        continue
-                    seen.add(hwnd)
-                    out.append(hwnd)
-            except Exception:
-                pass
-        # 名单缺失时只动“已确认是浏览器”的窗口，绝不按类名误伤别的程序。
+
+        def _is_browser(pid: int) -> bool:
+            if not pid or pid in own:
+                return False
+            if pid in pids:
+                return True
+            cached = self._suppress_pid_named.get(pid)
+            if cached is None:
+                exe = exe_path(pid)
+                cached = bool(exe) and normalize_process_name(os.path.basename(exe)) in names
+                self._suppress_pid_named[pid] = cached
+            return bool(cached)
+
+        try:
+            for win in winutil.top_level_windows(None):
+                hwnd = int(win["hwnd"])
+                if hwnd in seen or hwnd == ov_hwnd or not win.get("class"):
+                    continue
+                if not _is_browser(int(win["pid"])):
+                    continue
+                seen.add(hwnd)
+                out.append(hwnd)
+        except Exception:
+            pass
+        # 兜底：检测器认定/打断前的前台窗口（枚举不到时的最后一道保险）
         for hwnd in (self._browser_hwnd(), int(getattr(status, "window_hwnd", 0) or 0)):
             if hwnd and hwnd not in seen and hwnd != ov_hwnd and winutil.window_alive(hwnd):
                 seen.add(hwnd)

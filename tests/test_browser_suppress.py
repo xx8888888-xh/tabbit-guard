@@ -1,7 +1,8 @@
 """提醒期间“按住浏览器”：还原就被压回，反复还原反复压，确认可看/解锁后立即停手。
 
 覆盖：全屏/普通提醒期压制、锁定禁看期继续压制、确认（再给 5 分钟）后不再压、
-解锁后不再压、同一窗口不刷事件、非提醒时段绝不碰用户浏览器、新开的窗口也会被压回。
+解锁后不再压、同一窗口不刷事件、非提醒时段绝不碰用户浏览器、新开的窗口也会被压回、
+非白名单类名/pid 不在检测名单里的浏览器窗口按进程名照样被压回、无关程序不误伤。
 """
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import guard.detect as detect
 from guard import winutil
 from guard.app import GuardApp
 from guard.config import Config
@@ -20,6 +22,7 @@ from guard.store import Store
 
 BROWSER = 7002
 NEW_WINDOW = 7003
+TABBIT_EXE = r"D:\software\Tabbit Browser\Application\Tabbit Browser.exe"
 
 
 class _Overlay:
@@ -39,11 +42,16 @@ class _Overlay:
 
 
 class _Windows:
-    """假窗口表（hwnd -> 是否最小化），记录每次最小化调用，便于断言幂等。"""
+    """假窗口表（hwnd -> 是否最小化 + 类名/进程），记录每次最小化调用，便于断言幂等。"""
 
     def __init__(self, hwnds: list[int]) -> None:
         self.state = {h: False for h in hwnds}
+        self.meta = {h: {"class": "Chrome_WidgetWin_1", "pid": 4242} for h in hwnds}
         self.calls: list[int] = []
+
+    def add(self, hwnd: int, cls: str = "Chrome_WidgetWin_1", pid: int = 4242) -> None:
+        self.state[int(hwnd)] = False
+        self.meta[int(hwnd)] = {"class": cls, "pid": int(pid)}
 
     # --- winutil 替身 ---
     def is_minimized(self, hwnd: int) -> bool:
@@ -61,8 +69,14 @@ class _Windows:
         return int(hwnd) in self.state
 
     def top_level_windows(self, window_classes=None) -> list[dict]:
-        return [{"hwnd": h, "class": "Chrome_WidgetWin_1", "pid": 4242, "minimized": m}
-                for h, m in self.state.items()]
+        out: list[dict] = []
+        for h, minimized in self.state.items():
+            cls = str(self.meta[h]["class"])
+            if window_classes and cls not in window_classes:
+                continue
+            out.append({"hwnd": h, "class": cls, "pid": int(self.meta[h]["pid"]),
+                        "minimized": minimized})
+        return out
 
     def foreground_hwnd(self) -> int:
         return 0
@@ -98,6 +112,9 @@ def env(tmp_path, monkeypatch):
     for name in ("is_minimized", "minimize_window", "window_alive",
                  "top_level_windows", "foreground_hwnd"):
         monkeypatch.setattr(winutil, name, getattr(wins, name))
+    # pid → exe：5555 是 Tabbit（但检测名单里没有），6006 是无关程序
+    exes = {4242: TABBIT_EXE, 5555: TABBIT_EXE, 6006: r"C:\Windows\explorer.exe"}
+    monkeypatch.setattr(detect, "exe_path", lambda pid: exes.get(int(pid), ""))
 
     cfg = Config()
     cfg = cfg.normalized()
@@ -161,7 +178,7 @@ def test_new_browser_window_is_also_suppressed(env):
     app, wins, _tmp = env
     app.machine.fire_interrupt(1.0)
     app._start_suppression()
-    wins.state[NEW_WINDOW] = False        # 用户新开了一个浏览器顶层窗口
+    wins.add(NEW_WINDOW)                  # 用户新开了一个浏览器顶层窗口
     _scan(app)
     assert wins.state[BROWSER] is True
     assert wins.state[NEW_WINDOW] is True
@@ -227,3 +244,30 @@ def test_no_suppression_outside_reminder(env):
     assert wins.calls == []
     assert not _of(tmp, "browser_suppress")
     assert not _of(tmp, "browser_suppress_start")
+
+
+def test_suppress_by_process_name_not_window_class(env):
+    """实测 Tabbit 还有 Chrome_WidgetWin_0 类名；pid 不在检测名单时按 exe 名照样压回。"""
+    app, wins, _tmp = env
+    odd_class = 7010
+    wins.add(odd_class, cls="Chrome_WidgetWin_0", pid=5555)   # 浏览器，但类名/pid 都不在预期里
+    other_app = 7011
+    wins.add(other_app, cls="Notepad", pid=6006)              # 无关程序：绝不能被最小化
+
+    app.machine.fire_interrupt(1.0)
+    app._start_suppression()
+    _scan(app)
+
+    assert wins.state[BROWSER] is True
+    assert wins.state[odd_class] is True
+    assert wins.state[other_app] is False
+    assert other_app not in wins.calls
+
+    # 用户点回来 → 两个浏览器窗口都被压回
+    wins.restore(BROWSER)
+    wins.restore(odd_class)
+    wins.state[other_app] = False
+    _scan(app)
+    assert wins.state[BROWSER] is True
+    assert wins.state[odd_class] is True
+    assert wins.state[other_app] is False
