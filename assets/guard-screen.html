@@ -1094,10 +1094,11 @@ html[data-scale="200"] .stats {
   display: none !important;
 }
 
-/* 锁定期界面：不要“还能再看 X 分钟”的正文，靠标题 + 倒计时 + 续期按钮 */
+/* 锁定期界面：不要“还能再看 X 分钟”的正文，也不要续期入口（强制休息，只能等倒计时） */
 .screen.is-lock .lede,
 .screen.is-lock .stats,
-.screen.is-lock .hint {
+.screen.is-lock .hint,
+.screen.is-lock .extend {
   display: none;
 }
 

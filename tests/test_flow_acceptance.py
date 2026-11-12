@@ -33,9 +33,9 @@ class _Overlay:
 
 
 def _machine() -> GuardMachine:
-    """20 分钟 / 60 分钟窗口 / 5 分钟禁看 / 每周期 5 分钟续期额度，均为真实秒。"""
+    """20 分钟 / 60 分钟窗口 / 10 分钟强制禁看 / 每周期 5 分钟续期额度，均为真实秒。"""
     return GuardMachine(MachineConfig(interval_sec=1200.0, window_sec=3600.0,
-                                      absent_end_sec=90.0, lock_sec=300.0,
+                                      absent_end_sec=90.0, lock_sec=600.0,
                                       cycle_cap_sec=300.0), now=0.0)
 
 
@@ -84,8 +84,8 @@ def no_windows(monkeypatch):
     return calls
 
 
-def test_study_minimizes_browser_and_blocks_for_five_minutes(tmp_path, no_windows):
-    """点「我去学习」：浏览器最小化（不关）+ 300 秒内前台活跃也不计时。"""
+def test_study_minimizes_browser_and_blocks_for_ten_minutes(tmp_path, no_windows):
+    """点「我去学习」：浏览器最小化（不关）+ 600 秒内前台活跃也不计时。"""
     app = _app(tmp_path)
     app._prev_foreground = 555
     m = app.machine
@@ -97,21 +97,21 @@ def test_study_minimizes_browser_and_blocks_for_five_minutes(tmp_path, no_window
 
     assert no_windows["minimize"] == [555]          # 浏览器被推到后台，而不是关闭
     assert m.phase == Phase.LOCKED
-    assert m.lock_left == pytest.approx(300, abs=0.5)
+    assert m.lock_left == pytest.approx(600, abs=0.5)
     assert m.session_watched == pytest.approx(1201, abs=1)   # 会话总时长保留，但不再增长
 
     # 锁定期内即使浏览器在前台、用户活跃，也一秒都不累计（倒计时按真实时间走）
-    for t in range(1202, 1500):
+    for t in range(1202, 1800):
         res = m.tick(float(t), True, blocked=True)
         assert res.watched_delta == 0.0
         assert m.phase == Phase.LOCKED
     assert m.session_watched == pytest.approx(1201, abs=1)
 
-    # 299 秒后仍在锁定期；到第 300 秒自动解锁，重新从 0 计时
-    res = m.tick(1501.0, True, blocked=True)
+    # 599 秒后仍在锁定期；到第 600 秒自动解锁，重新从 0 计时
+    res = m.tick(1801.0, True, blocked=True)
     assert "lock_end" in res.events
     assert m.phase == Phase.COUNTING
-    res = m.tick(1502.0, True)
+    res = m.tick(1802.0, True)
     assert res.watched_delta == pytest.approx(1.0, abs=0.2)
 
 
@@ -130,7 +130,8 @@ def test_six_minutes_is_not_reported_as_twenty(tmp_path):
     assert _events(tmp_path) == []                  # 没有打断，也没有落任何打断记录
 
 
-def test_renewal_logs_and_caps_at_five_minutes_per_cycle(tmp_path, no_windows):
+def test_lock_period_is_forced_and_rejects_renewal(tmp_path, no_windows):
+    """强制休息：锁定期页面不给续期按钮，旧页面/连点发来的续期请求也一律拒绝。"""
     app = _app(tmp_path)
     app._prev_foreground = 555
     m = app.machine
@@ -140,17 +141,37 @@ def test_renewal_logs_and_caps_at_five_minutes_per_cycle(tmp_path, no_windows):
     app.overlay = _Overlay()
     app._overlay_kind = "lock"
 
-    app.do_renew(5)                                  # 锁定期续满 5 分钟
+    assert app.lock_spec()["extendOptions"] == []
+
+    app.on_overlay_action("extend_grace")
+    app.on_overlay_action("extend:5")
+
+    assert m.phase == Phase.LOCKED                       # 仍在强制休息
+    assert m.lock_left > 590 and m.cycle_used == 0
+    blocked = [e for e in _events(tmp_path) if e.get("type") == "renew_blocked"]
+    assert len(blocked) == 2
+    assert all(e["reason"] == "locked_forced" for e in blocked)
+    assert not [e for e in _events(tmp_path) if e.get("type") == "renew"]
+
+
+def test_extend_caps_at_five_minutes_per_cycle(tmp_path, no_windows):
+    app = _app(tmp_path)
+    app._prev_foreground = 555
+    m = app.machine
+    m.tick(0.0, True)
+    _run(m, 1201)
+    app.overlay = _Overlay()
+    app._overlay_kind = "interrupt"
+
+    app.do_extend(5)                                 # 打断页延满 5 分钟
     assert m.phase == Phase.EXTEND
     assert m.cycle_used == pytest.approx(300)
-    renews = [e for e in _events(tmp_path) if e.get("type") == "renew"]
-    assert len(renews) == 1
-    assert renews[0]["minutes"] == 5
-    assert renews[0]["granted_seconds"] == pytest.approx(300)
-    assert renews[0]["cycle_used"] == pytest.approx(300)
-    assert "at" in renews[0]
-    quiz = [r for r in _quiz_records(tmp_path) if r.get("record") == "renew"]
-    assert len(quiz) == 1 and quiz[0]["cycle_used_seconds"] == pytest.approx(300)
+    extends = [e for e in _events(tmp_path) if e.get("type") == "extend"]
+    assert len(extends) == 1
+    assert extends[0]["minutes"] == 5
+    assert extends[0]["granted_seconds"] == pytest.approx(300)
+    assert extends[0]["cycle_used"] == pytest.approx(300)
+    assert "at" in extends[0]
 
     # 5 分钟延长用完 → 再次打断；本周期额度已 0，没有第二次
     _run(m, 301)
@@ -164,17 +185,17 @@ def test_renewal_logs_and_caps_at_five_minutes_per_cycle(tmp_path, no_windows):
     assert m.state_code() == "EXHAUSTED"
 
 
-def test_lock_spec_offers_only_remaining_allowance(tmp_path):
+def test_lock_spec_has_no_extension_entry(tmp_path):
     app = _app(tmp_path)
     m = app.machine
     m.tick(0.0, True)
     _run(m, 1201)
     app.study_flow()
-    m.cycle_used = 240.0                             # 本周期只剩 60 秒
+    m.cycle_used = 240.0                             # 就算本周期还有额度，也不给续期
     spec = app.lock_spec()
     assert spec["mode"] == "lock"
     assert spec["title"] == "现在还不能看"
-    assert spec["extendOptions"] == [1]
+    assert spec["extendOptions"] == []
     assert spec["remainingSeconds"] == pytest.approx(m.lock_left, abs=0.1)
     assert spec["devExit"] is True
     assert spec["state"] == "LOCK"
@@ -332,11 +353,52 @@ def test_restore_entry_reopens_lock_page_without_unlocking(tmp_path, monkeypatch
 def test_minimize_browser_skips_when_already_minimized(tmp_path, no_windows, monkeypatch):
     """浏览器已经最小化：不再重复调用 minimize（否则像失控的抢窗口循环）。"""
     app = _app(tmp_path)
+    app.machine.phase = Phase.LOCKED
     app._browser_hwnd = lambda: 555
     monkeypatch.setattr(winutil, "is_minimized", lambda hwnd: True)
 
     assert app._minimize_browser("dismiss_x") is True
     assert no_windows["minimize"] == []
     assert any(e.get("type") == "browser_minimize_skipped" and e.get("why") == "already_iconic"
+               for e in _events(tmp_path))
+
+
+def test_lock_end_restores_browser_even_when_lock_page_was_closed(tmp_path, no_windows):
+    """禁看期结束：倒计时页早被 Esc/叉收起，也要把最小化的浏览器还原并拉回前台。"""
+    app = _app(tmp_path)
+    app._prev_foreground = 555
+    m = app.machine
+    m.tick(0.0, True)
+    _run(m, 1201)
+    app.study_flow()
+    assert no_windows["minimize"] == [555]
+    app.overlay = None                                # 用户把倒计时页收起了
+    app._overlay_kind = ""
+
+    _run(m, 600)                                      # 走完 10 分钟强制休息
+    assert m.phase != Phase.LOCKED
+    app._finish_lock_period()
+
+    assert no_windows["restore"] == [555]
+    assert no_windows["foreground"] == [555]
+    assert app._suppression_active() is False
+    assert app._suppressed_hwnds == []
+    end = [e for e in _events(tmp_path) if e.get("type") == "lock_end"]
+    assert end and end[-1]["restored"] == 1
+
+
+def test_no_minimize_after_lock_released(tmp_path, no_windows):
+    """禁看期结束后：残留的最小化调用与压制扫描都不许再把浏览器按回任务栏。"""
+    app = _app(tmp_path)
+    app._browser_hwnd = lambda: 555
+    app.machine.phase = Phase.COUNTING
+    app.machine.session_active = True
+
+    assert app._minimize_browser("late_event") is False
+    app._suppress_scan()
+    app._suppress_tick()
+
+    assert no_windows["minimize"] == []
+    assert any(e.get("type") == "browser_minimize_skipped" and e.get("why") == "phase_released"
                for e in _events(tmp_path))
 

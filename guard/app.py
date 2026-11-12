@@ -81,6 +81,10 @@ class GuardApp:
         self._suppress_count = 0
         self._suppress_try_at: dict[int, float] = {}
         self._suppress_log_at: dict[int, float] = {}
+        # 这一轮被最小化过的浏览器窗口：禁看期结束时按这个名单还原。
+        # 不能只靠“当前检测到的可见窗口”——窗口被压进任务栏后检测器会给 0，
+        # 于是 10 分钟结束后窗口一直扣在任务栏（用户看到的“不还原”）。
+        self._suppressed_hwnds: list[int] = []
         # pid → 是否浏览器（按 exe 名兜底判定，压制期内缓存，启停时清空）
         self._suppress_pid_named: dict[int, bool] = {}
         self._web_warm: object | None = None
@@ -320,9 +324,11 @@ class GuardApp:
             # 锁定期倒计时页不算“挡着计时”：锁定期按真实时间倒数，关掉页面也不会偷时间
             was_blocked = (self.paused or self.suspended or self.gate_open or self._overlay_building
                            or (self.overlay is not None and not lock_layer))
-            if was_blocked:
+            if was_blocked and not lock_layer:
                 # 界面挡着/系统暂停的这段时间本来就不计时：动作生效前先封账，
                 # 免得“关闭界面那一下”的卡顿把刚授予的延长/新阶段吃掉。
+                # 禁看期例外：它是“必须休息满 N 分钟”的硬倒计时，任何界面都不该冻结它，
+                # 否则倒计时停在原地 → 压制永不结束（用户看到的“停摆”）。
                 self.machine.skip_until(now)
             self._drain_overlay_actions()
             if self._quitting:
@@ -877,6 +883,9 @@ class GuardApp:
         """扫一遍：只要是未最小化的浏览器窗口，就压回任务栏（绝不关窗口/杀进程）。"""
         from . import winutil
 
+        if self.machine.phase not in (Phase.INTERRUPT, Phase.LOCKED):
+            # 阶段已离开（禁看结束/选了延长）：残留的扫描一次都不许再最小化
+            return
         now = time.monotonic()
         if now - self._suppress_at < SUPPRESS_SCAN_MS / 1000.0:
             return
@@ -894,6 +903,8 @@ class GuardApp:
                 continue
             if ok:
                 self._suppress_count += 1
+                if hwnd not in self._suppressed_hwnds:
+                    self._suppressed_hwnds.append(hwnd)
             # 同一窗口 2 秒内只记一条：连续压制不长出事件风暴
             if now - self._suppress_log_at.get(hwnd, 0.0) < SUPPRESS_EVENT_GAP:
                 continue
@@ -921,17 +932,20 @@ class GuardApp:
         self._start_suppression()
 
     def _finish_lock_period(self) -> None:
-        """5 分钟禁看期结束：如果倒计时页还开着，收层并把浏览器还给用户。"""
+        """禁看期结束：停压制、收层、把浏览器还原（倒计时页早被关掉也要还原）。"""
         self._lock_shown_left = None
         self._lock_reentry_at = 0.0
         self._lock_reentry_count = 0
         self._sync_tray_title(None)
         # 禁看期结束也是“提醒该露脸”的时机：把全屏时欠下的那条补发出去
         self._flush_pending_reminder("lock_end")
+        targets = list(self._suppressed_hwnds)
+        # 先停压制再还窗口：顺序反过来，同一 tick 里尚未退出的扫描会把它又按回任务栏
+        self._sync_suppression()
         if self.overlay is not None and self._overlay_kind == "lock":
             self.close_overlay(restore_focus=False)
-            self._restore_browser("lock_end")
-        self.store.log("lock_end", phase=self.machine.phase.value)
+        restored = self._restore_suppressed(targets, "lock_end")
+        self.store.log("lock_end", phase=self.machine.phase.value, restored=restored)
 
     def _overlay_fallback(self, reason: str) -> None:
         """界面降级（WebView2 起不来/页面不认账）→ 事件 + guard.log 都要留原因。"""
@@ -1041,18 +1055,15 @@ class GuardApp:
         }
 
     def lock_spec(self) -> dict:
-        """锁定期倒计时页：剩余禁看秒数 + 本周期还能续的分钟数（额度用完则空）。"""
+        """锁定期倒计时页：只剩剩余禁看秒数（强制休息，不给续期入口）。"""
         summary = self.store.summary()
-        scale = max(1e-9, float(self.cfg.time_scale))
-        cap_min = int(self.machine.remaining_cycle_allowance() / (60.0 * scale))
-        options = [int(m) for m in self.cfg.extend_options if 1 <= int(m) <= cap_min] if cap_min >= 1 else []
         return {
             "theme": self.cfg.theme if self.cfg.theme in ("cream", "night", "sticker") else "cream",
             "title": "现在还不能看",
             "minutes": 0,
             "session": max(1, summary.interrupts),
             "stats": {"count": summary.interrupts, "minutes": max(0, int(summary.watched_sec // 60))},
-            "extendOptions": options,
+            "extendOptions": [],
             "remainingSeconds": round(max(0.0, self.machine.lock_left), 1),
             "background": self.cfg.background_image or "",
             "blur": float(self.cfg.background_blur),
@@ -1062,19 +1073,16 @@ class GuardApp:
         }
 
     def show_lock(self) -> None:
-        """用户在锁定期里点开浏览器 → 全屏倒计时页（挡住内容，只能续期或关掉这页）。"""
+        """用户在锁定期里点开浏览器 → 全屏倒计时页（挡住内容，只能等倒计时结束）。"""
         if self._quitting or self.gate_open or self.overlay is not None or self._overlay_building:
             return
         if self.machine.phase != Phase.LOCKED:
             return
         spec = self.lock_spec()
         self._overlay_title = str(spec.get("title") or "")
-        allowance = self.machine.remaining_cycle_allowance()
-        body = ["你刚点了「我去学习」，这 5 分钟内不能再看。",
-                "想继续？可以续期，但每个 20 分钟周期最多只能续 5 分钟。"]
-        if allowance <= 0.5:
-            body = ["这 5 分钟还没结束，而且本周期能续的额度已经用完了。",
-                    "点右上角叉或按 Esc 关掉这页，等倒计时结束再回来。"]
+        mins = int(round(self.cfg.lock_min))
+        body = [f"这 {mins} 分钟是强制休息：期间打开浏览器会被最小化。",
+                "倒计时结束会自动把浏览器还给你。"]
         options = spec["extendOptions"]
 
         def scene_factory():
@@ -1098,7 +1106,7 @@ class GuardApp:
         self._prev_foreground = 0
         self._overlay_kind = "lock"
         self.store.log("lock_layer_request", lock_left=round(self.machine.lock_left, 1),
-                       allowance=round(allowance, 1), options=options)
+                       extendable=False, options=options)
         if getattr(self.cfg, "overlay_backend", "web") == "web":
             self._overlay_building = True
             import threading
@@ -1186,15 +1194,14 @@ class GuardApp:
         self._notify("换好背景啦～", f"下次打断就用这张：{dest.name}")
 
     def on_overlay_action(self, key: str) -> None:
-        if key == "extend_grace":
+        if key == "extend_grace" or key.startswith("extend:"):
+            minutes = (self.cfg.grace_min if key == "extend_grace"
+                       else float(key.split(":", 1)[1]))
             if self.machine.phase == Phase.LOCKED:
-                self.do_renew(self.cfg.grace_min, kind="grace")
-            else:
+                # 强制休息：禁看期内不提供任何续期入口；旧页面/连点发来的请求也拒绝
+                self.do_renew(minutes, kind="grace" if key == "extend_grace" else "lock")
+            elif key == "extend_grace":
                 self.do_extend(self.cfg.grace_min, kind="grace")
-        elif key.startswith("extend:"):
-            minutes = float(key.split(":", 1)[1])
-            if self.machine.phase == Phase.LOCKED:
-                self.do_renew(minutes, kind="lock")
             else:
                 # 三问答完但结论不够好 → 页面给“再给我 5 分钟”，单独记 kind 便于回看
                 persuaded = bool(self.quiz_answers) and not self.quiz_is_good()
@@ -1221,15 +1228,30 @@ class GuardApp:
         if hw and winutil.window_alive(hw):
             return hw
         prev = int(self._prev_foreground or 0)
-        return prev if winutil.window_alive(prev) else hw
+        if prev and winutil.window_alive(prev):
+            return prev
+        # 浏览器被我们压进任务栏后，检测器的「可见窗口」会给 0：用压制期记下的窗口兜底，
+        # 否则禁看期结束根本找不到要还原的那扇窗。
+        for cand in reversed(self._suppressed_hwnds):
+            if cand and winutil.window_alive(int(cand)):
+                return int(cand)
+        return hw
 
     def _minimize_browser(self, reason: str) -> bool:
         from . import winutil
 
+        if self.machine.phase not in (Phase.INTERRUPT, Phase.LOCKED):
+            # 压制只属于“提醒在屏 / 禁看期”。阶段已经放行后再有调用（迟到的事件、
+            # 定时器残留）一次都不许执行，否则用户一开浏览器就被按回任务栏。
+            self.store.log("browser_minimize_skipped", hwnd=0, reason=reason, why="phase_released")
+            return False
         hw = self._browser_hwnd()
         if not hw:
             self.store.log("browser_minimize", hwnd=0, ok=False, reason=reason)
             return False
+        if hw not in self._suppressed_hwnds:
+            # 不管这次是否又调了一次 minimize，都要记住这扇窗：禁看期结束要还给用户
+            self._suppressed_hwnds.append(hw)
         # 已经在最小化/刚最小化过：不再重复调用。否则用户每次点开再关掉都会被“啪”一下，
         # 看起来就像失控的抢窗口循环。
         now = time.monotonic()
@@ -1256,8 +1278,38 @@ class GuardApp:
         self.store.log("browser_restore", hwnd=hw, ok=restored, reason=reason)
         return restored
 
+    def _restore_suppressed(self, hwnds: list[int], reason: str) -> int:
+        """把这一轮被压制过（最小化过）的浏览器窗口还原，并拉回前台。
+
+        禁看期结束必须“把浏览器还给用户”：不只是关掉倒计时页。名单为空时退回
+        `_browser_hwnd()` 再试一次（例如窗口是别处最小化的）。
+        """
+        from . import winutil
+
+        targets = [int(h) for h in hwnds if h and winutil.window_alive(int(h))]
+        if not targets:
+            hw = self._browser_hwnd()
+            if hw and winutil.window_alive(hw):
+                targets = [int(hw)]
+        done = 0
+        for hwnd in targets:
+            try:
+                if winutil.restore_window(hwnd):
+                    done += 1
+            except Exception:
+                continue
+        if targets:
+            try:
+                winutil.force_foreground(targets[-1])
+            except Exception:
+                pass
+        self._suppressed_hwnds = []
+        self.store.log("browser_restore", hwnd=targets[-1] if targets else 0, ok=bool(done),
+                       reason=reason, restored=done, targets=len(targets))
+        return done
+
     def study_flow(self, reason: str = "study") -> None:
-        """点「我去学习」：浏览器最小化（不关闭）+ 进 5 分钟禁看期。"""
+        """点「我去学习」：浏览器最小化（不关闭）+ 进强制禁看期。"""
         if self.machine.phase != Phase.INTERRUPT:
             self.store.log("study_ignored", phase=self.machine.phase.value, reason=reason)
             return
@@ -1454,35 +1506,12 @@ class GuardApp:
         self._save_state()
 
     def do_renew(self, minutes: float, kind: str = "lock") -> None:
-        """锁定期续期：每次落记录（时间 / 续多久 / 本周期累计用掉多少），额度用完就没第二次。"""
+        """锁定期续期入口：强制休息期间不续期（后台/旧页面发来的请求一律拒绝并留痕）。"""
         if self.machine.phase != Phase.LOCKED:
             self.store.log("renew_ignored", phase=self.machine.phase.value, kind=kind)
             return
-        grant = self.machine.renew_from_lock(minutes, scale=self.cfg.time_scale)
-        if grant <= 0:
-            self.store.log("renew_denied", minutes=round(minutes, 1), kind=kind,
-                           cycle_used=round(self.machine.cycle_used, 1))
-            # 留在锁定期页上，把可选按钮刷新成“无可续额度”
-            if self.overlay is not None and hasattr(self.overlay, "update_spec"):
-                try:
-                    self.overlay.update_spec(self.lock_spec())
-                except Exception:
-                    pass
-            return
-        self.store.log("renew", minutes=round(minutes, 1), kind=kind, granted_seconds=round(grant, 1),
-                       cycle_used=round(self.machine.cycle_used, 1), renewals=self.machine.renewals,
-                       at=clock.wall_now())
-        day = self.store.summary()
-        self.store.record_quiz({
-            "record": "renew",
-            "minutes": round(minutes, 1),
-            "renew_kind": kind,
-            "granted_seconds": round(grant, 1),
-            "cycle_used_seconds": round(self.machine.cycle_used, 1),
-            "today_watched_seconds": round(day.watched_sec + self._pending_watch, 1),
-        })
-        self.close_overlay()
-        self._save_state()
+        self.store.log("renew_blocked", minutes=round(minutes, 1), kind=kind,
+                       reason="locked_forced", lock_left=round(self.machine.lock_left, 1))
 
     # ----------------------------------------------------------------- 退出三问
     def request_quit(self, source: str = "unknown") -> None:

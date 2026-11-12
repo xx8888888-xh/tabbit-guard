@@ -98,6 +98,19 @@ def test_unfocused_browser_not_counted():
     assert p.reason == "浏览器不在前台"
 
 
+def test_only_foreground_active_window_counts():
+    """计时口径：只有“浏览器在前台 + 用户在场 + 未最小化”才累计，后台/挂机都不算。"""
+    cfg = Config()
+    # 前台 + 在场 → 算
+    assert evaluate(procs(), wins(), cfg, foreground_pid=MAIN, idle_sec=3).counts is True
+    # 在后台（别的程序在前台）→ 不算
+    assert evaluate(procs(), wins(), cfg, foreground_pid=2024, idle_sec=3).counts is False
+    # 最小化 → 不算（哪怕 foreground 未知时按“是”处理）
+    assert evaluate(procs(), wins(minimized=True), cfg, foreground_pid=MAIN, idle_sec=3).counts is False
+    # 前台但人走了（90 秒无输入）→ 不算
+    assert evaluate(procs(), wins(), cfg, foreground_pid=MAIN, idle_sec=120).counts is False
+
+
 def test_unfocused_configurable():
     """打开“被遮挡（不在前台）时继续计时”后，浏览器不在前台也累计（与面板开关一致）。"""
     p = evaluate(procs(), wins(), Config(count_when_unfocused=True), foreground_pid=2024)
@@ -127,7 +140,7 @@ def test_focus_debounce_defaults():
     assert cfg.focus_debounce_sec == 1.0
     assert cfg.idle_max_sec == 90.0
     assert cfg.media_exempt is True
-    assert cfg.window_min == 60.0 and cfg.lock_min == 5.0 and cfg.cycle_extend_min == 5.0
+    assert cfg.window_min == 60.0 and cfg.lock_min == 10.0 and cfg.cycle_extend_min == 5.0
     assert cfg.dev_exit is True
 
 

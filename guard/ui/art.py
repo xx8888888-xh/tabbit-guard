@@ -320,8 +320,13 @@ def build_interrupt_scene(
     ImageDraw.Draw(img).line([left, line_y, cx + cw // 2 - int(72 * k), line_y], fill=(233, 215, 206, 230),
                              width=max(1, int(1.4 * k)))
 
-    T.draw_text(img, (left, line_y + int(30 * k)), "想再看一会儿？点下分钟数就好：", int(25 * k),
-                fill=T.INK_SOFT, anchor="la")
+    if mode == "lock":
+        T.draw_text(img, (left, line_y + int(30 * k)),
+                    "强制休息：这里的倒计时不能加速，结束后自动恢复。", int(25 * k),
+                    fill=T.INK_SOFT, anchor="la")
+    else:
+        T.draw_text(img, (left, line_y + int(30 * k)), "想再看一会儿？点下分钟数就好：", int(25 * k),
+                    fill=T.INK_SOFT, anchor="la")
 
     buttons: list[UIButton] = []
     chips_cy = line_y + int(98 * k)
@@ -334,8 +339,9 @@ def build_interrupt_scene(
             buttons.append(make_button(f"extend:{m}", f"{m} 分钟", (x + chip_w // 2, chips_cy), "chip", k, width=chip_w))
             x += chip_w + gap
     else:
-        T.draw_text(img, (cx, chips_cy), "本周期可续额度已经用完了，等倒计时结束就好。",
-                    int(24 * k), fill=T.FAINT, anchor="mm")
+        if mode != "lock":
+            T.draw_text(img, (cx, chips_cy), "本周期可续额度已经用完了，等倒计时结束就好。",
+                        int(24 * k), fill=T.FAINT, anchor="mm")
 
     btn_cy = line_y + int(194 * k)
     if mode == "lock":
