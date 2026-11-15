@@ -19,7 +19,7 @@ def guard_env(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher, "find_browser_exe", lambda cfg: "C:/fake/Tabbit Browser.exe")
     monkeypatch.setattr(gate_flow, "guard_health", lambda *a, **k: (True, "tick_age_ms=200"))
     calls = {"auth": 0, "launch": 0, "minimize": 0, "foreground": 0, "ensure": 0,
-             "dialog": 0, "info": 0}
+             "dialog": 0, "info": 0, "ensure_keep": None}
 
     def fake_auth(**kwargs):
         calls["auth"] += 1
@@ -32,8 +32,10 @@ def guard_env(tmp_path, monkeypatch):
     monkeypatch.setattr(gate_flow, "_error_dialog", lambda *a, **k: calls.__setitem__("dialog", calls["dialog"] + 1))
     monkeypatch.setattr(gate_flow, "_info_dialog", lambda *a, **k: calls.__setitem__("info", calls["info"] + 1))
 
-    def fake_ensure(data_dir, timeout=gate_flow.GUARD_START_TIMEOUT, progress=None):
+    def fake_ensure(data_dir, timeout=gate_flow.GUARD_START_TIMEOUT, progress=None,
+                    *, keep_cooldown=False):
         calls["ensure"] += 1
+        calls["ensure_keep"] = keep_cooldown
         return True, "already_running"
 
     monkeypatch.setattr(gate_flow, "ensure_guard", fake_ensure)
@@ -239,13 +241,17 @@ def test_entry_degrade_still_requires_password(guard_env, tmp_path):
 
 # ---------------------------------------------------------------- 冷却分流
 def test_entry_temporary_cooldown_holds_without_launch(guard_env, tmp_path, monkeypatch):
+    """冷却期不开浏览器，但仍要把守门员后台拉回来（且不许借启动清掉冷却）。"""
     monkeypatch.setattr(gate_flow, "guard_health", lambda *a, **k: (False, "no_response"))
     write_state(tmp_path, quit_at=time.time() + 1200, quit_reason="temporary")
     rc = gate_flow.run_entry(tmp_path)
     assert rc == 3
     assert guard_env["info"] == 1                # 必须明确提示，不许静默放行
-    assert guard_env["ensure"] == 0 and guard_env["launch"] == 0 and guard_env["minimize"] == 0
-    assert any(e.get("type") == "gate_quit_hold" for e in events(tmp_path))
+    assert guard_env["ensure"] == 1              # 守门员不在 → 必须拉起来
+    assert guard_env["ensure_keep"] is True      # 拉起时保留冷却标记
+    assert guard_env["launch"] == 0 and guard_env["minimize"] == 0
+    hold = [e for e in events(tmp_path) if e.get("type") == "gate_quit_hold"]
+    assert hold and hold[-1]["guard_started"] is True
 
 
 def test_entry_developer_exit_still_autostarts_and_opens_browser(guard_env, tmp_path, monkeypatch):
@@ -271,4 +277,44 @@ def test_entry_quota_cooldown_holds(guard_env, tmp_path, monkeypatch):
     monkeypatch.setattr(gate_flow, "guard_health", lambda *a, **k: (False, "no_response"))
     write_state(tmp_path, quit_at=time.time() + 600, quit_reason="quota_exhausted")
     rc = gate_flow.run_entry(tmp_path)
-    assert rc == 3 and guard_env["ensure"] == 0
+    assert rc == 3 and guard_env["ensure"] == 1 and guard_env["ensure_keep"] is True
+
+
+def test_entry_cooldown_holds_even_when_guard_already_running(guard_env, tmp_path, monkeypatch):
+    """冷却期里守门员已经活着（入口拉起的）：第二次点击仍不许放行浏览器。"""
+    monkeypatch.setattr(gate_flow, "guard_health", lambda *a, **k: (True, "tick_age_ms=200"))
+    write_state(tmp_path, quit_at=time.time() + 600, quit_reason="temporary")
+    rc = gate_flow.run_entry(tmp_path)
+    assert rc == 3 and guard_env["info"] == 1
+    assert guard_env["ensure"] == 0                # 已经活着，不重复拉
+    assert guard_env["launch"] == 0 and guard_env["minimize"] == 0
+
+
+def test_ensure_guard_keep_cooldown_flag(tmp_path, monkeypatch):
+    """冷却期拉起守门员必须带 --keep-cooldown（否则启动即清冷却 = 点两次就绕过）。"""
+    monkeypatch.setattr(gate_flow, "send_command", lambda *a, **k: None)
+    monkeypatch.setattr(gate_flow, "guard_health", lambda *a, **k: (False, "no_response"))
+    monkeypatch.setattr(gate_flow, "acquire_launch_lock", lambda d: True)
+    monkeypatch.setattr(gate_flow, "release_launch_lock", lambda d: None)
+    spawned: list = []
+    monkeypatch.setattr(gate_flow.subprocess, "Popen", lambda cmd, **k: spawned.append(cmd))
+    ok, _why = gate_flow.ensure_guard(tmp_path, timeout=0.0, keep_cooldown=True)
+    assert ok is False and spawned
+    assert "--keep-cooldown" in spawned[0]
+
+
+def test_sync_quit_marker_keeps_cooldown_when_asked(tmp_path):
+    """普通启动清标记；--keep-cooldown 启动原样保留冷却截止时刻。"""
+    from guard.app import GuardApp
+
+    store = Store(tmp_path)
+    store.save_state({"saved_epoch": 1.0, "machine": {},
+                      "quit_at": time.time() + 900, "quit_reason": "temporary"})
+    app = GuardApp.__new__(GuardApp)
+    app.store = store
+    app.quit_at = 0.0
+    app.quit_reason = ""
+    app._sync_quit_marker(keep=True)
+    assert app.quit_at > time.time() and app.quit_reason == "temporary"
+    app._sync_quit_marker(keep=False)
+    assert app.quit_at == 0.0 and app.quit_reason == ""

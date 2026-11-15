@@ -511,7 +511,7 @@ def _run_gui(args) -> int:
         root.after(1200, app.debug_interrupt)
         root.after(int(args.demo_seconds * 1000), lambda: app.shutdown(force=True))
     else:
-        app.start(with_panel=not args.hidden)
+        app.start(with_panel=not args.hidden, keep_cooldown=bool(args.keep_cooldown))
 
     try:
         root.mainloop()
@@ -526,6 +526,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--hidden", action="store_true", help="只驻留托盘，不打开面板")
     parser.add_argument("--auto", action="store_true",
                         help="开机自启/后台拉起用的标记（保留兼容；不再据此拒绝启动）")
+    parser.add_argument("--keep-cooldown", action="store_true",
+                        help="入口在退出冷却期里拉起守门员时使用：保留退出冷却标记，不因启动而清除")
     parser.add_argument("--launch-browser", action="store_true",
                         help="先出密码窗，验证通过才拉起浏览器（无参数时默认走这条）")
     parser.add_argument("--degrade", action="store_true",

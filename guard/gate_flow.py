@@ -193,8 +193,13 @@ class _StartupWait:
                 pass
 
 
-def ensure_guard(data_dir: Path, timeout: float = GUARD_START_TIMEOUT, progress=None) -> tuple[bool, str]:
-    """守门员就绪：心跳健康就复用；不健康就拉起 --hidden 并等心跳（不是等端口）。"""
+def ensure_guard(data_dir: Path, timeout: float = GUARD_START_TIMEOUT, progress=None,
+                 *, keep_cooldown: bool = False) -> tuple[bool, str]:
+    """守门员就绪：心跳健康就复用；不健康就拉起 --hidden 并等心跳（不是等端口）。
+
+    `keep_cooldown=True` 时给新进程加 `--keep-cooldown`：入口在退出冷却期里拉起守门员时，
+    不能让它顺手把冷却标记清掉（否则点两次快捷方式就等于绕过冷却）。
+    """
     alive, detail = guard_health(data_dir, grace=HEARTBEAT_GRACE_SEC)
     if alive:
         return True, "already_running"
@@ -228,6 +233,8 @@ def ensure_guard(data_dir: Path, timeout: float = GUARD_START_TIMEOUT, progress=
         else:
             cmd = [sys.executable, str(_root() / "run.py"), "--hidden", "--data-dir", str(data_dir)]
             cwd = str(_root())
+        if keep_cooldown:
+            cmd.append("--keep-cooldown")
         try:
             subprocess.Popen(cmd, cwd=cwd, close_fds=True, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -415,21 +422,50 @@ def run_entry(data_dir: Path, *, test_mode: bool = False, degrade: bool = False)
 
     # 密码已经过了，才允许看“守门员在不在/要不要拉起”（顺序不可前移）
     alive, _detail = guard_health(data_dir)
-    if not alive:
-        view = cooldown_view(store.load_state() or {}, clock.wall_now())
+    view = cooldown_view(store.load_state() or {}, clock.wall_now())
+    if view["active"]:
+        # 冷却期不放行浏览器，但守门员后台必须还在：不在就拉起来。
+        # 拉起时带 --keep-cooldown，守门员不会顺手清掉退出标记，否则点两次就绕过冷却了。
+        # 注意：守门员被我们拉起后仍处于冷却，所以这里不能按“活着就放行”处理。
         reason_text = _REASON_TEXT.get(view["reason"], view["reason"] or "未知")
-        if view["active"]:
-            resume = resume_text(view["until"])
+        resume = resume_text(view["until"])
+        if alive:
             store.log("gate_quit_hold", reason=view["reason"], source="entry",
-                      until=view["until"], resume=resume)
+                      until=view["until"], resume=resume,
+                      guard_started=True, detail="already_running")
             _info_dialog(
                 "守门员正在冷却",
                 f"上次退出原因：{reason_text}。\n"
-                f"守门员将在 {resume} 恢复，本次没有打开浏览器。\n\n"
+                f"守门员正在后台盯着，冷却会在 {resume} 结束，本次没有打开浏览器。\n\n"
                 "冷却期内快捷方式不会静默放行；到点后再点一次即可。\n"
                 "日志：%APPDATA%\\TabbitGuard\\logs\\guard.log",
             )
             return 3
+        wait_ui = _StartupWait()
+        try:
+            ok, why = ensure_guard(data_dir, progress=wait_ui, keep_cooldown=True)
+        finally:
+            wait_ui.close()
+        store.log("gate_quit_hold", reason=view["reason"], source="entry",
+                  until=view["until"], resume=resume,
+                  guard_started=bool(ok), detail=why)
+        if ok:
+            _info_dialog(
+                "守门员正在冷却",
+                f"上次退出原因：{reason_text}。\n"
+                f"守门员已在后台重新拉起，冷却会在 {resume} 结束，本次没有打开浏览器。\n\n"
+                "冷却期内快捷方式不会静默放行；到点后再点一次即可。\n"
+                "日志：%APPDATA%\\TabbitGuard\\logs\\guard.log",
+            )
+        else:
+            _error_dialog(
+                "守门员正在冷却，而且没起来",
+                f"上次退出原因：{reason_text}，冷却到 {resume}，本次没有打开浏览器。\n"
+                f"同时也没能把守门员拉起来：{why}\n\n"
+                "稍等几秒再点一次快捷方式即可（会再尝试拉起守门员）。\n"
+                "日志：%APPDATA%\\TabbitGuard\\logs\\guard.log",
+            )
+        return 3
 
     wait_ui = _StartupWait()
     try:

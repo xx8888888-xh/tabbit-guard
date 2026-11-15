@@ -144,7 +144,7 @@ class GuardApp:
             if self.machine.phase == Phase.INTERRUPT:
                 self.machine.phase = Phase.COUNTING
 
-    def start(self, with_panel: bool = True) -> None:
+    def start(self, with_panel: bool = True, *, keep_cooldown: bool = False) -> None:
         self.server = ControlServer(self._handle_command, self.store.dir)
         self.server.start_server()
         self.procwatch.prime(time.monotonic())
@@ -161,8 +161,9 @@ class GuardApp:
                          f"渲染自检没通过（{code}），这次只能用系统字体的安全界面，不显示主题界面。")
         # 守门员真的起来了（手动启动或冷却到期后的拉起）：清掉上次退出标记。
         # 不清的话 state.json 里旧的 quit_at 会继续拦住下一次入口。
-        self.quit_at = 0.0
-        self.quit_reason = ""
+        # 例外：入口在冷却期里特意把守门员拉回来（--keep-cooldown），冷却是用户看得见的状态，
+        # 必须保留，否则“再点一次浏览器”就等于绕过冷却。
+        self._sync_quit_marker(keep=keep_cooldown)
         self._save_state()
         try:
             from .ui.tray import Tray
@@ -500,6 +501,16 @@ class GuardApp:
                     self.tray.set_light_taskbar(light)
                 except Exception:
                     pass
+
+    def _sync_quit_marker(self, keep: bool) -> None:
+        """启动时处理上次退出标记：普通启动清掉；`--keep-cooldown` 时原样保留。"""
+        if not keep:
+            self.quit_at = 0.0
+            self.quit_reason = ""
+            return
+        snap = self.store.load_state() or {}
+        self.quit_at = float(snap.get("quit_at") or 0.0)
+        self.quit_reason = str(snap.get("quit_reason") or "")
 
     def _save_state(self) -> None:
         # 退出字段必须每次随整体 blob 一起写入：只写一次会被下一次 tick 覆盖（刚退就能复活）
