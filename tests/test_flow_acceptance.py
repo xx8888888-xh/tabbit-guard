@@ -197,7 +197,7 @@ def test_lock_spec_has_no_extension_entry(tmp_path):
     assert spec["title"] == "现在还不能看"
     assert spec["extendOptions"] == []
     assert spec["remainingSeconds"] == pytest.approx(m.lock_left, abs=0.1)
-    assert spec["devExit"] is True
+    assert "devExit" not in spec                    # 界面上不再有开发者退出按钮
     assert spec["state"] == "LOCK"
 
 

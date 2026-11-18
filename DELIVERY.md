@@ -180,7 +180,7 @@ Get-Content "$env:APPDATA\TabbitGuard\logs\boot-selfcheck.jsonl" -Tail 1
 | 6 | README:211：源码自启写 `pythonw + run.py --hidden` | 实际同样带 `--auto`（`run.py:297-300`） | 同上 |
 | 7 | README 功能表：没有「我去学习 5 分钟锁定」、30 秒无视提醒、四类退出冷却 | 代码都有：`lock_min=5`、`interrupt_ignore_sec=30`、`guard/cooldown.py` 四类 `quit_reason` 分流 | 旧功能表不完整 |
 | 8 | README §4 架构清单 | 缺 `clock.py`、`cooldown.py`、`paths.py`、`selfcheck.py`、`diagnostics.py`、`gate_flow/gate_store/gate_ui` 等已落地模块 | 清单过期 |
-| 9 | README:144：未答三问不能退出；ESC/Alt+F4 被拦 | 仍成立；另有 `dev_exit`（默认 `True`，`guard/config.py:56`）右下角开发者退出按钮，可绕过倒计时 | 交付时要说明这个开发口存在且默认开 |
+| 9 | README:144：未答三问不能退出；ESC/Alt+F4 被拦 | 仍成立；`dev_exit` 逻辑保留（`guard/config.py`，默认 `True`），供控制通道 `overlay_action(key=dev_exit)` / 验收脚本使用；**界面已不再渲染“开发者退出”按钮**，防止使用中随手退出 | 开发口只走控制通道，需 `--test-mode` |
 | 10 | README §6.2：验收通过数/统计 | 数字来自历史存档；本轮未重跑，且验收脚本已新增“默认非置顶/被遮挡”分支（`tools/acceptance.py:1103-1121`） | 旧数字不可当本轮结论 |
 | 11 | DECISIONS §1：只讲 20 分钟与时间注入，未提滑动窗口 | 已改为 60 分钟滑动窗口（同 #2） | DECISIONS 过期 |
 | 12 | DECISIONS:59-64：选择 Run 键、明确“不选登录计划任务” | 交付口径改为“首选管理员 PowerShell 注册开机自检计划任务，建不上退 Run”（2.3）；**产品代码仍只有 Run**，且自检以 Run 为通过条件 | 文档口径与代码实现不一致，已如实记录 |

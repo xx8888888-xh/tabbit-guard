@@ -1061,7 +1061,6 @@ class GuardApp:
             "background": self.cfg.background_image or "",
             "blur": float(self.cfg.background_blur),
             "mode": "interrupt",
-            "devExit": bool(getattr(self.cfg, "dev_exit", True)),
             "state": self.machine.state_code(),
         }
 
@@ -1079,7 +1078,6 @@ class GuardApp:
             "background": self.cfg.background_image or "",
             "blur": float(self.cfg.background_blur),
             "mode": "lock",
-            "devExit": bool(getattr(self.cfg, "dev_exit", True)),
             "state": self.machine.state_code(),
         }
 
@@ -1110,7 +1108,6 @@ class GuardApp:
                 headline="现在还不能看",
                 body_lines=body,
                 foot_line="这页可以关：点叉或按 Esc 关掉，但浏览器仍然是锁着的",
-                dev_exit=bool(getattr(self.cfg, "dev_exit", True)),
                 mode="lock",
             )
 

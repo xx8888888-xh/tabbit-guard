@@ -280,7 +280,6 @@ def build_interrupt_scene(
     headline: str | None = None,
     body_lines: list[str] | None = None,
     foot_line: str | None = None,
-    dev_exit: bool = True,
     mode: str = "interrupt",
 ) -> Scene:
     w, h = size
@@ -362,9 +361,6 @@ def build_interrupt_scene(
     # 右上角 ×：任何弹出层都要能关掉（关掉 ≠ 解锁，宿主会按当前状态继续锁/计时）
     buttons.append(make_button("dismiss", "×", (cx + cw // 2 - int(46 * k), top + int(44 * k)), "link", k,
                                width=int(60 * k)))
-    # 右下角开发者退出（配置 dev_exit=False 时不渲染，热区也不存在）
-    if dev_exit:
-        buttons.append(make_button("dev_exit", "开发者退出", (w - int(120 * k), h - int(46 * k)), "link", k))
     return Scene(img.convert("RGB"), buttons, w, h)
 
 

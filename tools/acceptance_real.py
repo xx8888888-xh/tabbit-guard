@@ -6,7 +6,7 @@
              （能区分「缺字体的方块」和「UTF-8 被按 GBK 解码」）
   2. focus   弹层出现时不抢前台、Alt+Tab 可越过、任务栏闪烁可见
   3. ignore  30 秒无视提醒 → 最小化浏览器 + 进 5 分钟锁，真实时长要对
-  4. devexit 右下角开发者退出：点击到进程消失的秒数
+  4. devexit 开发者退出逻辑（界面按钮已移除，走控制通道 overlay_click/keep=dev_exit）：触发到进程消失的秒数
 
 设计约束：
   * 默认**不跑任何一项**；必须显式 --item / --all。
@@ -1363,23 +1363,18 @@ def item_devexit(args, session: Session) -> list[Check]:
             return [Check(label, NE, "Guard 启动后替身浏览器丢失前台，弹层前置条件不成立")]
         _st, _t = app.interrupt(natural=False, scale=args.scale)
         time.sleep(1.0)
+        # 界面上的开发者退出按钮已移除（防止使用中随手退出），逻辑保留：走控制通道触发
         rect = app.overlay_rect("#devExit")
-        if not rect:
-            return [Check(label, NE, "取不到 #devExit 按钮矩形（页面可能未就绪或后端为 tk）")]
-        metrics = app.overlay_metrics() or {}
-        w = float(metrics.get("innerWidth") or metrics.get("iw") or 0)
-        h = float(metrics.get("innerHeight") or metrics.get("ih") or 0)
-        x = float(rect.get("x") or 0)
-        y = float(rect.get("y") or 0)
-        checks.append(Check(f"{label}/按钮存在", PASS,
-                            f"#devExit rect={rect} 视口={w}x{h}",
-                            {"rect": rect, "viewport": [w, h]}))
+        checks.append(Check(f"{label}/界面无按钮", PASS if not rect else FAIL,
+                            "页面已无 #devExit 按钮" if not rect else f"仍存在 #devExit rect={rect}",
+                            {"rect": rect}))
         t0 = time.monotonic()
-        app.send({"cmd": "overlay_click", "key": "dev_exit"}, timeout=1.0)
+        # 界面按钮已移除，逻辑入口保留：overlay_action 直接走 on_overlay_action("dev_exit")
+        app.send({"cmd": "overlay_action", "key": "dev_exit"}, timeout=1.0)
         try:
             _wait_event(app.data, ("dev_exit",), time.time(), 2.0, "dev_exit 事件")
         except NotEvaluable as exc:
-            return checks + [Check(label, NE, f"点击后没等到 dev_exit 事件：{exc}")]
+            return checks + [Check(label, NE, f"触发后没等到 dev_exit 事件：{exc}")]
         gone = None
         end = time.monotonic() + threshold + 2.0
         while time.monotonic() < end:
@@ -1407,7 +1402,7 @@ def item_devexit(args, session: Session) -> list[Check]:
         overall = worst_status(checks)
         checks.append(Check(label, overall,
                             f"{sum(1 for c in checks if c.status == PASS)}/{len(checks)} 子项通过；"
-                            f"点击方式=Web 页面 #devExit（overlay_click）"))
+                            f"触发方式=控制通道 overlay_action(key=dev_exit)，界面按钮已移除"))
         return checks
     except Exception as exc:
         checks.append(Check(label, NE, f"开发者退出验收失败: {type(exc).__name__}: {exc}"))
