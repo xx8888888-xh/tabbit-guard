@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "file": "guard-screen.html",
-  "version": "1.0.0+cacd20509312",
-  "build": "cacd20509312",
-  "bytes": 251134,
-  "sha256": "cacd205093128187bed8d71cb30e86040dd8599390cf440ca524707a5913caa3",
+  "version": "1.0.0+ec539202b8ce",
+  "build": "ec539202b8ce",
+  "bytes": 251750,
+  "sha256": "ec539202b8ce18dc3335a61d8f36e9ffb671514d57c9a9ffda5b1a60ee3d5955",
   "markers": [
     "data-scale",
     "--scale",

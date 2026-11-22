@@ -56,6 +56,8 @@ def _app(tmp_path: Path, dev_exit: bool = True) -> GuardApp:
     app = GuardApp(SimpleNamespace(after=lambda _ms, _fn: None), cfg, Store(tmp_path),
                    presence_source=object(), test_mode=True)
     app.machine = _machine()
+    # 流程单测不渲染弹层（web 宿主是异步子进程）；需要时由用例自己替换
+    app.show_lock = lambda: None
     return app
 
 
@@ -113,6 +115,19 @@ def test_study_minimizes_browser_and_blocks_for_ten_minutes(tmp_path, no_windows
     assert m.phase == Phase.COUNTING
     res = m.tick(1802.0, True)
     assert res.watched_delta == pytest.approx(1.0, abs=0.2)
+
+
+def test_study_opens_lock_countdown_page(tmp_path):
+    """禁看一开始就要把倒计时页摆出来（不能只在用户点开浏览器时才弹）。"""
+    app = _app(tmp_path)
+    app.machine.tick(0.0, True)
+    _run(app.machine, 1201)
+    opened = []
+    app.show_lock = lambda: opened.append(1)
+    app.study_flow()
+    assert app.machine.phase == Phase.LOCKED
+    assert opened == [1]
+
 
 
 def test_six_minutes_is_not_reported_as_twenty(tmp_path):

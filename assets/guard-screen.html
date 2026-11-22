@@ -2729,6 +2729,17 @@ window.__GUARD_DEMO_DEFAULT__ = false;
     sendHost("setTimer", { seconds: totalSeconds === null || totalSeconds === undefined ? null : Number(totalSeconds) });
   }
 
+  function syncTimerLocal(totalSeconds) {
+    // 主程序每秒推一次剩余秒数；每次都 setTimerLocal 会把终点不断往后推（显示上像“不走”）。
+    // 只在与本地倒计时差超过 1.5s 时才重新对齐，平时让本地 500ms 心跳平滑走完。
+    if (timerDeadline === null || totalSeconds === null || totalSeconds === undefined || totalSeconds < 0) {
+      setTimerLocal(totalSeconds);
+      return;
+    }
+    var localLeft = (timerDeadline - performance.now()) / 1000;
+    if (Math.abs(localLeft - Number(totalSeconds)) > 1.5) setTimerLocal(totalSeconds);
+  }
+
   function onVisibilityChange() {
     if (!document.hidden) tickTimer();
   }
@@ -3470,7 +3481,7 @@ window.__GUARD_DEMO_DEFAULT__ = false;
         clearBackgroundLocal();
       }
     }
-    if (options.remainingSeconds !== undefined) setTimerLocal(options.remainingSeconds);
+    if (options.remainingSeconds !== undefined) syncTimerLocal(options.remainingSeconds);
     if (options.mode !== undefined) {
       state.mode = options.mode === "lock" ? "lock" : "interrupt";
       el.screen.classList.toggle("is-lock", state.mode === "lock");

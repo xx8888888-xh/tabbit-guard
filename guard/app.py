@@ -32,6 +32,8 @@ FLUSH_EVERY = 10.0
 # 锁定期重复弹出倒计时页的最小间隔：刚关掉这页就立刻再盖上来，会像“抢窗口”。
 # 只影响自动重弹；托盘里的恢复入口不受限制（那是用户主动要看）。
 LOCK_REENTRY_GAP = 5.0
+# 锁定页被关掉/宿主退出后的兜底刷新间隔：休息期必须有可见倒计时，不能“黑箱禁看”
+LOCK_REFRESH_GAP = 20.0
 # 提醒/锁定期间的浏览器压制：只在这一小段启用 200ms 小间隔扫描（tick 的 500ms 太慢，
 # 用户点回浏览器后能空出可浏览的窗口）；非提醒时段完全不跑。
 SUPPRESS_SCAN_MS = 200
@@ -385,6 +387,11 @@ class GuardApp:
             if self.machine.phase == Phase.LOCKED:
                 # 托盘悬停文字跟着倒计时走：面板/提醒页收起后，用户也能一眼看到“还在守护、还剩多久”。
                 self._sync_tray_title(int(self.machine.lock_left))
+                # 每分钟留一条 lock_tick：日志里能直接看出禁看倒计时在走（排查“不计时”时不用猜）
+                mark = int(self.machine.lock_left) // 60
+                if mark != getattr(self, "_lock_log_mark", None):
+                    self._lock_log_mark = mark
+                    self.store.log("lock_tick", remaining=round(self.machine.lock_left, 1))
                 if self.overlay is not None and self._overlay_kind == "lock":
                     left = int(self.machine.lock_left)
                     if left != getattr(self, "_lock_shown_left", None):
@@ -394,14 +401,22 @@ class GuardApp:
                                 self.overlay.update_spec(self.lock_spec())
                             except Exception:
                                 pass
-                elif self._lock_reentry_allowed(now, presence):
-                    self._lock_reentry_at = now
-                    self._lock_reentry_count += 1
-                    self.store.log("lock_reentry", count=self._lock_reentry_count,
-                                   lock_left=round(self.machine.lock_left, 1),
-                                   foreground=bool(presence.foreground),
-                                   minimized=bool(presence.all_minimized))
-                    self.show_lock()
+                else:
+                    by_presence = self._lock_reentry_allowed(now, presence)
+                    # 兜底：页面被关掉/宿主挂掉后，休息期内定期把倒计时页摆回来，
+                    # 保证“正在禁看、还剩多久”始终看得见（间隔 20s，不是抢窗口）。
+                    by_refresh = (self.overlay is None and not self._overlay_building
+                                  and self.machine.lock_left > 1.0
+                                  and (now - getattr(self, "_lock_last_shown", 0.0)) >= LOCK_REFRESH_GAP)
+                    if by_presence or by_refresh:
+                        self._lock_reentry_at = now
+                        self._lock_reentry_count += 1
+                        self.store.log("lock_reentry", count=self._lock_reentry_count,
+                                       lock_left=round(self.machine.lock_left, 1),
+                                       trigger="presence" if by_presence else "refresh",
+                                       foreground=bool(presence.foreground),
+                                       minimized=bool(presence.all_minimized))
+                        self.show_lock()
 
             # 提醒/锁定在屏时把浏览器按住；阶段一离开（确认可看/解锁/退出）立即停手
             self._sync_suppression()
@@ -561,7 +576,13 @@ class GuardApp:
                 if attr == "overlay":
                     self.overlay = None
                     self.store.log("overlay_lost", reason="host_exited")
-                    self._notify("打断界面意外关闭", "已自动恢复计时")
+                    if self.machine.phase == Phase.LOCKED:
+                        # 休息还没结束：倒计时页必须马上回来，否则用户只看到“什么也没发生”
+                        self.show_lock()
+                        self._notify("锁定页意外关闭，已重新打开",
+                                     f"禁看仍在继续，还剩 {human_duration(self.machine.lock_left)}。")
+                    else:
+                        self._notify("打断界面意外关闭", "已自动恢复计时")
                 else:
                     self.gate_window = None
                     self.gate_open = False
@@ -1113,6 +1134,7 @@ class GuardApp:
 
         self._prev_foreground = 0
         self._overlay_kind = "lock"
+        self._lock_last_shown = time.monotonic()
         self.store.log("lock_layer_request", lock_left=round(self.machine.lock_left, 1),
                        extendable=False, options=options)
         if getattr(self.cfg, "overlay_backend", "web") == "web":
@@ -1325,11 +1347,15 @@ class GuardApp:
         # 新的一段禁看期：重弹计数清零（这一段的干预次数要能单独回看）
         self._lock_reentry_at = 0.0
         self._lock_reentry_count = 0
+        self._lock_log_mark = None
         self.store.log("study", session_seconds=round(self.machine.session_watched, 1),
                        lock_seconds=round(self.machine.lock_left, 1), reason=reason)
         self._minimize_browser(reason)
         # 不把前台还回去：浏览器已经最小化，焦点留在任务栏
-        self.close_overlay(restore_focus=False)
+        self.close_overlay(restore_focus=False, wait=True)
+        # 禁看一开始就把倒计时页摆出来：休息多久、还剩多少，必须一眼看得见
+        self._lock_last_shown = 0.0
+        self.show_lock()
         self._flush_watch()
         self._notify("去学习啦",
                      f"浏览器已最小化，{int(round(self.cfg.lock_min))} 分钟内不能再看；"
