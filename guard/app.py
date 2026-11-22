@@ -32,6 +32,9 @@ FLUSH_EVERY = 10.0
 # 锁定期重复弹出倒计时页的最小间隔：刚关掉这页就立刻再盖上来，会像“抢窗口”。
 # 只影响自动重弹；托盘里的恢复入口不受限制（那是用户主动要看）。
 LOCK_REENTRY_GAP = 5.0
+# 打断页摆出来这么久还没做选择（学习/再看一会儿），就自动开始强制休息。
+# 否则用户停在打断页上不动，10 分钟永远不会开始——看起来就像“限制没解除”。
+INTERRUPT_AUTO_STUDY_SEC = 20.0
 # 锁定页被关掉/宿主退出后的兜底刷新间隔：休息期必须有可见倒计时，不能“黑箱禁看”
 LOCK_REFRESH_GAP = 20.0
 # 提醒/锁定期间的浏览器压制：只在这一小段启用 200ms 小间隔扫描（tick 的 500ms 太慢，
@@ -272,6 +275,31 @@ class GuardApp:
                 traceback.print_exc()
 
     # ----------------------------------------------------------------- 计时
+    def _maybe_auto_study(self, now: float) -> None:
+        """打断页在屏超过 INTERRUPT_AUTO_STUDY_SEC 还没选择 → 自动开始强制休息。
+
+        打断页本身没有倒计时：如果用户看着它不动，休息永远不开始，
+        表现就是“弹窗过 10 分钟还在、限制不解除”。全屏/暂停/密码窗期间不计这段宽限。
+        """
+        if self.machine.phase != Phase.INTERRUPT:
+            self._interrupt_shown_at = None
+            return
+        shown = self.overlay is not None and self._overlay_kind == "interrupt"
+        if not shown:
+            return
+        if getattr(self, "_interrupt_shown_at", None) is None:
+            self._interrupt_shown_at = now
+            return
+        if self.paused or self.suspended or self.gate_open:
+            return
+        waited = now - self._interrupt_shown_at
+        if waited < INTERRUPT_AUTO_STUDY_SEC:
+            return
+        self.store.log("interrupt_timeout", shown_sec=round(waited, 1),
+                       reason="auto_study", lock_seconds=round(self.cfg.lock_sec, 1))
+        self._interrupt_shown_at = None
+        self.study_flow(reason="timeout")
+
     def _tick(self) -> None:
         try:
             if self._quitting:
@@ -353,6 +381,7 @@ class GuardApp:
                                phase=self.machine.phase.value, browser_foreground=True,
                                threshold=float(self.cfg.interrupt_ignore_sec))
                 self.study_flow(reason="ignored")
+            self._maybe_auto_study(now)
             blocked = (self.paused or self.suspended or self.gate_open or self._overlay_building
                        or (self.overlay is not None and not lock_layer))
             if lag >= 1.5:
@@ -372,6 +401,7 @@ class GuardApp:
                     self._flush_watch()
                     self.store.log("session_end", seconds=round(self.machine.session_watched, 1))
                 elif evt == "interrupt":
+                    self._interrupt_shown_at = None
                     self.show_interrupt()
                 elif evt == "lock_end":
                     self._finish_lock_period()
@@ -1082,6 +1112,7 @@ class GuardApp:
             "background": self.cfg.background_image or "",
             "blur": float(self.cfg.background_blur),
             "mode": "interrupt",
+            "copy": {"hint": "按 Esc 立即开始休息；不操作的话，20 秒后自动开始"},
             "state": self.machine.state_code(),
         }
 
@@ -1099,6 +1130,7 @@ class GuardApp:
             "background": self.cfg.background_image or "",
             "blur": float(self.cfg.background_blur),
             "mode": "lock",
+            "copy": {"hint": "强制休息中：这页可以关，但浏览器会被最小化，倒计时照常走"},
             "state": self.machine.state_code(),
         }
 

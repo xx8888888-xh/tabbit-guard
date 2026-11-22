@@ -117,6 +117,24 @@ def test_study_minimizes_browser_and_blocks_for_ten_minutes(tmp_path, no_windows
     assert res.watched_delta == pytest.approx(1.0, abs=0.2)
 
 
+def test_interrupt_auto_starts_rest_after_20s(tmp_path):
+    """打断页摆着不动 20 秒 → 自动开始休息（否则休息永远不开始）。"""
+    app = _app(tmp_path)
+    app.machine.tick(0.0, True)
+    _run(app.machine, 1201)
+    assert app.machine.phase == Phase.INTERRUPT
+    app.overlay = object()
+    app._overlay_kind = "interrupt"
+    app._interrupt_shown_at = None
+    app._maybe_auto_study(100.0)          # 记下“页面出现”的时刻
+    assert app.machine.phase == Phase.INTERRUPT
+    app._maybe_auto_study(119.0)          # 19 秒：还在宽限
+    assert app.machine.phase == Phase.INTERRUPT
+    app._maybe_auto_study(120.5)          # 20.5 秒：自动进入禁看
+    assert app.machine.phase == Phase.LOCKED
+    assert app.machine.lock_left > 500
+
+
 def test_study_opens_lock_countdown_page(tmp_path):
     """禁看一开始就要把倒计时页摆出来（不能只在用户点开浏览器时才弹）。"""
     app = _app(tmp_path)
