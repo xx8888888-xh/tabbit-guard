@@ -33,10 +33,11 @@ class Config:
     focus_debounce_sec: float = 1.0      # 前台/活跃判定去抖：连续 1 秒（2 个 0.5s 采样）为同一状态
     absent_end_sec: int = 90             # 浏览器消失多久后判定“本次使用结束”（容忍崩溃重启）
     # 节奏
-    interval_min: float = 20.0           # 滑动 60 分钟窗口内累计达到 20 分钟即打断
+    interval_min: float = 30.0           # 滑动 60 分钟窗口内累计达到 30 分钟即打断
     window_min: float = 60.0             # 滑动窗口长度（分钟）
-    lock_min: float = 10.0               # 「我去学习」后的强制禁看时长
-    cycle_extend_min: float = 5.0        # 每个 20 分钟周期最多可续的总时长
+    lock_min: float = 5.0                # 「我去学习」后的强制禁看时长
+    mini_rest_sec: float = 30.0          # 看完立刻强制休息的时长（期间不能续期/继续看）
+    cycle_extend_min: float = 5.0        # 每个周期最多可续的总时长（= 继续看 5 分钟）
     grace_min: float = 5.0               # 单次延长上限（与 cycle_extend_min 共同生效）
     extend_options: list[int] = field(default_factory=lambda: [1, 2, 3, 4, 5])
     # 外观
@@ -74,6 +75,7 @@ class Config:
         c.interval_min = float(min(max(c.interval_min, 0.05), 600))
         c.window_min = float(min(max(c.window_min, 1.0), 1440))
         c.lock_min = float(min(max(c.lock_min, 0.05), 120))
+        c.mini_rest_sec = float(min(max(c.mini_rest_sec, 1.0), 600))
         c.cycle_extend_min = float(min(max(c.cycle_extend_min, 0.05), 120))
         c.grace_min = float(min(max(c.grace_min, 0.05), 120))
         c.idle_max_sec = float(min(max(c.idle_max_sec, 5.0), 7200))

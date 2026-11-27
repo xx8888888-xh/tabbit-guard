@@ -381,3 +381,62 @@ def test_time_scale_from_config():
     mc = MachineConfig.from_config(cfg)
     assert mc.interval_sec == pytest.approx(12.0)
     assert cfg.extension_sec(3) == pytest.approx(1.8)
+
+
+def test_mini_rest_blocks_extend_then_allows_after_30s():
+    """看完先强制休息 30 秒（期间不能续期），结束后才允许“继续看 5 分钟”。"""
+    m = GuardMachine(
+        MachineConfig(interval_sec=60.0, absent_end_sec=90.0, window_sec=3600.0,
+                      lock_sec=300.0, mini_lock_sec=10.0, cycle_cap_sec=300.0))
+    t = 0.0
+    m.tick(t, True)
+    while m.phase != Phase.INTERRUPT and t < 120.0:
+        t += 1.0
+        m.tick(t, True)
+    assert m.phase == Phase.INTERRUPT
+    assert m.start_mini_lock() == pytest.approx(10.0)
+    assert m.phase == Phase.LOCKED and m.lock_kind == "mini"
+    with pytest.raises(ValueError):
+        m.resolve_extend(5)
+    t += 4.0
+    assert m.tick(t, True).events == []          # 4 秒后还在强制休息
+    assert m.phase == Phase.LOCKED
+    res = TickResult()
+    for _ in range(8):                           # 逐秒推进：单次 tick 最多计 5 秒
+        t += 1.0
+        got = m.tick(t, True)
+        if "mini_rest_end" in got.events:
+            res = got
+            break
+    assert "mini_rest_end" in res.events
+    assert m.phase == Phase.INTERRUPT and m.lock_kind == ""
+    grant = m.resolve_extend(5)
+    assert grant == pytest.approx(300.0)         # 这时才允许继续看 5 分钟
+    assert m.phase == Phase.EXTEND and m.extra_left == pytest.approx(300.0)
+
+
+def test_cycle_allowance_exhausted_hides_continue():
+    """本周期已经续过一次 → 再次强制休息后没有“继续看”额度。"""
+    m = GuardMachine(
+        MachineConfig(interval_sec=60.0, absent_end_sec=90.0, window_sec=3600.0,
+                      lock_sec=300.0, mini_lock_sec=1.0, cycle_cap_sec=300.0))
+    t = 0.0
+    m.tick(t, True)
+    while m.phase != Phase.INTERRUPT and t < 120.0:
+        t += 1.0
+        m.tick(t, True)
+    m.start_mini_lock()
+    t += 2.0
+    assert "mini_rest_end" in m.tick(t, True).events
+    assert m.resolve_extend(5) == pytest.approx(300.0)
+    for _ in range(320):                        # 5 分钟延长逐秒走完
+        t += 1.0
+        m.tick(t, True)
+        if m.phase == Phase.INTERRUPT:
+            break
+    assert m.phase == Phase.INTERRUPT           # 5 分钟看完再次打断
+    m.start_mini_lock()
+    t += 2.0
+    assert "mini_rest_end" in m.tick(t, True).events
+    assert m.remaining_cycle_allowance() == 0.0
+    assert m.resolve_extend(5) == 0.0

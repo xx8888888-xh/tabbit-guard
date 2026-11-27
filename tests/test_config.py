@@ -1,4 +1,4 @@
-"""配置读写与校验。"""
+﻿"""配置读写与校验。"""
 from __future__ import annotations
 
 from guard.config import Config, load_config, save_config
@@ -6,26 +6,28 @@ from guard.config import Config, load_config, save_config
 
 def test_defaults():
     c = Config()
-    assert c.interval_min == 20 and c.grace_min == 5
+    assert c.interval_min == 30 and c.grace_min == 5
     assert c.extend_options == [1, 2, 3, 4, 5]
     assert c.count_when_minimized is False
 
 
-def test_production_defaults_are_20_and_5():
-    """守门：生产默认必须是 20 分钟打断 / 5 分钟应急，time_scale=1.0（真实时间）。
+def test_production_defaults_are_30_and_5():
+    """守门：生产默认必须是 30 分钟打断 / 5 分钟禁看 / 30 秒强制休息，time_scale=1.0（真实时间）。
 
     验收场景 L 只通过各实例自己的 config.json 注入 time_scale 压缩时间，
-    这里断言“默认值没被顺手改小”，也别把 20/5 换成更短的时长。
+    这里断言“默认值没被顺手改小”，也别把 30/5 换成更短的时长。
     """
     c = Config()
-    assert c.interval_min == 20.0
+    assert c.interval_min == 30.0
+    assert c.lock_min == 5.0
+    assert c.mini_rest_sec == 30.0
     assert c.grace_min == 5.0
     assert c.time_scale == 1.0
-    assert c.interval_sec == 1200.0
+    assert c.interval_sec == 1800.0
     assert c.grace_sec == 300.0
     n = Config().normalized()
-    assert n.interval_min == 20.0 and n.grace_min == 5.0
-    assert n.interval_sec == 1200.0
+    assert n.interval_min == 30.0 and n.grace_min == 5.0
+    assert n.interval_sec == 1800.0
     assert n.extension_sec(1) == 60.0 and n.extension_sec(5) == 300.0
 
 
@@ -57,11 +59,11 @@ def test_roundtrip(tmp_path):
 
 
 def test_missing_or_broken_file(tmp_path):
-    assert load_config(tmp_path / "nope.json").interval_min == 20
+    assert load_config(tmp_path / "nope.json").interval_min == 30
     bad = tmp_path / "bad.json"
     bad.write_text("{oops", encoding="utf-8")
     problems: list[str] = []
-    assert load_config(bad, problems).interval_min == 20
+    assert load_config(bad, problems).interval_min == 30
     assert problems and problems[0].startswith("config_invalid")
 
 
@@ -69,7 +71,7 @@ def test_non_object_root(tmp_path):
     p = tmp_path / "arr.json"
     p.write_text('[1, 2, 3]', encoding="utf-8")
     problems: list[str] = []
-    assert load_config(p, problems).interval_min == 20
+    assert load_config(p, problems).interval_min == 30
     assert problems and "不是对象" in problems[0]
 
 

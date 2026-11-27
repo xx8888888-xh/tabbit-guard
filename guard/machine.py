@@ -51,7 +51,8 @@ class MachineConfig:
     window_sec: float = 3600.0
     absent_end_sec: float = 90.0
     lock_sec: float = 300.0        # 「我去学习」后不可再看的时长
-    cycle_cap_sec: float = 300.0   # 每个 20 分钟周期最多可续的时长
+    mini_lock_sec: float = 30.0    # 看完立刻强制休息的时长（之后才允许“继续看”）
+    cycle_cap_sec: float = 300.0   # 每个周期最多可续的时长
 
     @classmethod
     def from_config(cls, cfg) -> "MachineConfig":
@@ -61,6 +62,7 @@ class MachineConfig:
             window_sec=getattr(cfg, "window_sec", 3600.0 * scale),
             absent_end_sec=float(cfg.absent_end_sec),
             lock_sec=getattr(cfg, "lock_sec", 300.0 * scale),
+            mini_lock_sec=getattr(cfg, "mini_rest_sec", 30.0 * scale),
             cycle_cap_sec=getattr(cfg, "cycle_extend_sec", 300.0 * scale),
         )
 
@@ -76,6 +78,7 @@ class GuardMachine:
         self.cycle_used = 0.0         # 本周期已授予的续期秒数（≤ cycle_cap_sec）
         self.extra_left = 0.0         # 延长剩余秒数
         self.lock_left = 0.0          # 禁看剩余秒数
+        self.lock_kind = ""           # "" / "full"（5 分钟禁看）/ "mini"（30 秒强制休息）
         self.absent_sec = 0.0
         self.interrupts = 0           # 本次使用被打断次数
         self.extends = 0              # 本次使用延长次数（含锁定期续期）
@@ -154,8 +157,15 @@ class GuardMachine:
             self.lock_left -= dt
             if self.lock_left <= 0.0:
                 self.lock_left = 0.0
-                self.phase = Phase.COUNTING if self.session_active else Phase.IDLE
-                res.events.append("lock_end")
+                kind = self.lock_kind
+                self.lock_kind = ""
+                if kind == "mini":
+                    # 30 秒强制休息结束 → 回到打断页，此时才允许“继续看 5 分钟”
+                    self.phase = Phase.INTERRUPT
+                    res.events.append("mini_rest_end")
+                else:
+                    self.phase = Phase.COUNTING if self.session_active else Phase.IDLE
+                    res.events.append("lock_end")
             return res
 
         if not present or blocked:
@@ -226,7 +236,21 @@ class GuardMachine:
         self.watch_log = []
         self.cycle_used = 0.0
         self.lock_left = self.cfg.lock_sec
+        self.lock_kind = "full"
         self.phase = Phase.LOCKED if self.session_active else Phase.IDLE
+
+    def start_mini_lock(self) -> float:
+        """看完立刻强制休息 N 秒（mini_rest_sec），期间不能续期/继续看。
+
+        结束后回到 INTERRUPT（打断页），这时用户才可以选“继续看 5 分钟”。
+        返回实际休息秒数。
+        """
+        if self.phase != Phase.INTERRUPT:
+            raise ValueError(f"当前阶段不可开始强制休息：{self.phase}")
+        self.lock_left = max(0.0, float(self.cfg.mini_lock_sec))
+        self.lock_kind = "mini"
+        self.phase = Phase.LOCKED
+        return self.lock_left
 
     def renew_from_lock(self, minutes: float, scale: float = 1.0) -> float:
         """锁定期内续期：最多续到本周期 5 分钟额度用完。返回授予秒数（0 = 额度已用完）。"""
@@ -285,6 +309,7 @@ class GuardMachine:
             "cycle_used": self.cycle_used,
             "extra_left": self.extra_left,
             "lock_left": self.lock_left,
+            "lock_kind": self.lock_kind,
             "absent_sec": self.absent_sec,
             "interrupts": self.interrupts,
             "extends": self.extends,
@@ -306,6 +331,7 @@ class GuardMachine:
         self.cycle_used = float(snap.get("cycle_used", 0.0))
         self.extra_left = float(snap.get("extra_left", 0.0))
         self.lock_left = float(snap.get("lock_left", 0.0))
+        self.lock_kind = str(snap.get("lock_kind", "") or "")
         self.absent_sec = float(snap.get("absent_sec", 0.0))
         self.interrupts = int(snap.get("interrupts", 0))
         self.extends = int(snap.get("extends", 0))
@@ -314,3 +340,4 @@ class GuardMachine:
         if self.phase == Phase.INTERRUPT:
             # 打断界面不可能跨进程存活，恢复时回到计数态
             self.phase = Phase.COUNTING if self.session_active else Phase.IDLE
+            self.lock_kind = ""

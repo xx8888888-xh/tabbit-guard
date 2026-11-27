@@ -402,7 +402,9 @@ class GuardApp:
                     self.store.log("session_end", seconds=round(self.machine.session_watched, 1))
                 elif evt == "interrupt":
                     self._interrupt_shown_at = None
-                    self.show_interrupt()
+                    self._start_mini_rest()
+                elif evt == "mini_rest_end":
+                    self._end_mini_rest()
                 elif evt == "lock_end":
                     self._finish_lock_period()
                 elif evt == "session_resume":
@@ -993,6 +995,29 @@ class GuardApp:
                        allowance=round(self.machine.remaining_cycle_allowance(), 1))
         self._start_suppression()
 
+    def _start_mini_rest(self) -> None:
+        """看完立刻强制休息 N 秒：最小化浏览器 + 只读倒计时页，期间没有任何“继续看”入口。"""
+        try:
+            secs = self.machine.start_mini_lock()
+        except ValueError:
+            # 阶段已被别的动作改掉（例如退出中）：退回普通打断页
+            self.show_interrupt()
+            return
+        self.store.log("mini_rest", seconds=round(secs, 1), phase=self.machine.phase.value)
+        self._minimize_browser("mini_rest")
+        self.close_overlay(restore_focus=False, wait=True)
+        self._lock_last_shown = 0.0
+        self.show_lock()
+
+    def _end_mini_rest(self) -> None:
+        """强制休息结束 → 收起倒计时页，给出“继续看 5 分钟 / 去休息”的选择页。"""
+        self.store.log("mini_rest_end", phase=self.machine.phase.value)
+        self._lock_shown_left = None
+        self._sync_tray_title(None)
+        self.close_overlay(restore_focus=False, wait=True)
+        self._interrupt_shown_at = None
+        self.show_interrupt()
+
     def _finish_lock_period(self) -> None:
         """禁看期结束：停压制、收层、把浏览器还原（倒计时页早被关掉也要还原）。"""
         self._lock_shown_left = None
@@ -1101,27 +1126,32 @@ class GuardApp:
 
     def interrupt_spec(self, summary) -> dict:
         """给 HTML 界面下发的首屏状态（不依赖 Pillow，渲染在 WebView2 里）。"""
+        # 半分钟强制休息结束后才走到这里：此刻才允许“继续看 N 分钟”（每周期额度用完则不再给）
+        allow = self.machine.remaining_cycle_allowance()
+        opts = [int(round(self.cfg.cycle_extend_min))] if allow > 0.0 else []
         return {
             "theme": self.cfg.theme if self.cfg.theme in ("cream", "night", "sticker") else "cream",
             "title": "先停一下下吧～",
             "minutes": int(round(self.cfg.grace_min)),
             "session": max(1, summary.interrupts),
             "stats": {"count": summary.interrupts, "minutes": max(0, int(summary.watched_sec // 60))},
-            "extendOptions": [int(x) for x in self.cfg.extend_options],
+            "extendOptions": opts,
             "remainingSeconds": None,
             "background": self.cfg.background_image or "",
             "blur": float(self.cfg.background_blur),
             "mode": "interrupt",
-            "copy": {"hint": "按 Esc 立即开始休息；不操作的话，20 秒后自动开始"},
+            "copy": {"hint": ("可以点“继续看 5 分钟”；不操作的话 20 秒后开始强制休息"
+                              if opts else "本周期不能再延长了：20 秒后开始强制休息")},
             "state": self.machine.state_code(),
         }
 
     def lock_spec(self) -> dict:
         """锁定期倒计时页：只剩剩余禁看秒数（强制休息，不给续期入口）。"""
         summary = self.store.summary()
+        mini = (self.machine.lock_kind == "mini")
         return {
             "theme": self.cfg.theme if self.cfg.theme in ("cream", "night", "sticker") else "cream",
-            "title": "现在还不能看",
+            "title": f"先停 {int(round(self.cfg.mini_rest_sec))} 秒" if mini else "现在还不能看",
             "minutes": 0,
             "session": max(1, summary.interrupts),
             "stats": {"count": summary.interrupts, "minutes": max(0, int(summary.watched_sec // 60))},
@@ -1130,7 +1160,8 @@ class GuardApp:
             "background": self.cfg.background_image or "",
             "blur": float(self.cfg.background_blur),
             "mode": "lock",
-            "copy": {"hint": "强制休息中：这页可以关，但浏览器会被最小化，倒计时照常走"},
+            "copy": {"hint": ("强制休息 30 秒：休息完才可以选择“继续看 5 分钟”" if mini else
+                              "强制休息中：这页可以关，但浏览器会被最小化，倒计时照常走")},
             "state": self.machine.state_code(),
         }
 
@@ -1142,9 +1173,16 @@ class GuardApp:
             return
         spec = self.lock_spec()
         self._overlay_title = str(spec.get("title") or "")
+        mini = (self.machine.lock_kind == "mini")
         mins = int(round(self.cfg.lock_min))
-        body = [f"这 {mins} 分钟是强制休息：期间打开浏览器会被最小化。",
-                "倒计时结束会自动把浏览器还给你。"]
+        if mini:
+            body = [f"看完一段，先强制休息 {int(round(self.machine.lock_left))} 秒。",
+                    "休息完才可以选择“继续看 5 分钟”，现在不能跳过。"]
+            foot = "这半分钟不能跳过：倒计时结束会把时间还给你"
+        else:
+            body = [f"这 {mins} 分钟是强制休息：期间打开浏览器会被最小化。",
+                    "倒计时结束会自动把浏览器还给你。"]
+            foot = "这页可以关：点叉或按 Esc 关掉，但浏览器仍然是锁着的"
         options = spec["extendOptions"]
 
         def scene_factory():
@@ -1158,9 +1196,9 @@ class GuardApp:
                 grace_min=self.cfg.grace_min,
                 extend_options=options,
                 background=self.cfg.background_image,
-                headline="现在还不能看",
+                headline=str(spec.get("title") or "现在还不能看"),
                 body_lines=body,
-                foot_line="这页可以关：点叉或按 Esc 关掉，但浏览器仍然是锁着的",
+                foot_line=foot,
                 mode="lock",
             )
 
@@ -1568,6 +1606,11 @@ class GuardApp:
             "today_watched_seconds": round(day.watched_sec + self._pending_watch, 1),
         })
         self.close_overlay()
+        # 半分钟强制休息期间浏览器被最小化了：选“继续看”要把窗口还回来
+        targets = list(self._suppressed_hwnds)
+        self._sync_suppression()
+        if targets:
+            self._restore_suppressed(targets, "extend")
         self._notify(f"再看 {int(minutes)} 分钟", "到点我会再来叫你～")
         self._save_state()
 

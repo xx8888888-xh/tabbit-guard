@@ -1,4 +1,4 @@
-"""检测层单测：进程只做预筛、可见窗口才是判据、多实例去重、最小化、关窗后进程常驻。"""
+﻿"""检测层单测：进程只做预筛、可见窗口才是判据、多实例去重、最小化、关窗后进程常驻。"""
 from __future__ import annotations
 
 from guard.config import Config
@@ -140,7 +140,7 @@ def test_focus_debounce_defaults():
     assert cfg.focus_debounce_sec == 1.0
     assert cfg.idle_max_sec == 90.0
     assert cfg.media_exempt is True
-    assert cfg.window_min == 60.0 and cfg.lock_min == 10.0 and cfg.cycle_extend_min == 5.0
+    assert cfg.window_min == 60.0 and cfg.lock_min == 5.0 and cfg.cycle_extend_min == 5.0
     assert cfg.dev_exit is True
 
 
