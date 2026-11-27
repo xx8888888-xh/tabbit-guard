@@ -202,11 +202,24 @@ class GuardApp:
         if name == "status":
             return self.status()
         if name == "auth_unlock":
-            # 入口进程验过密码后告诉守门员“这次启动已授权”；只传路径 + 有效期，不传密码
+            # 入口进程选好时长后告诉守门员“这次启动已授权”；只传路径 + 有效期，不传密码
             info = self.procwatch.grant(str(cmd.get("exe") or ""), time.monotonic(),
                                         float(cmd.get("ttl") or 120.0))
             self.store.log("auth_unlock", exe=info["exe"], ttl=info["ttl"])
             return {"ok": True, **info}
+        if name == "set_watch_limit":
+            # 入口选了观看时长（30 分钟 / 1 小时 / 自定义）→ 本轮预算，从 0 重新累计
+            try:
+                secs = self.machine.set_watch_limit(float(cmd.get("minutes") or 0.0) * 60.0)
+            except (TypeError, ValueError) as exc:
+                return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            # 面板/托盘文案读的是 cfg，这里同步一份，避免显示“30 分钟”却按 60 分钟计时
+            self.cfg.interval_min = secs / 60.0
+            self.cfg.window_min = max(float(self.cfg.window_min), secs / 60.0)
+            self.store.log("watch_limit", seconds=round(secs, 1),
+                           minutes=round(secs / 60.0, 1), source="gate")
+            self._sync_tray_title(None)
+            return {"ok": True, "seconds": secs}
         if name == "mem":
             return self.mem_report()
         if name in ("overlay_rect", "overlay_metrics"):
@@ -2008,6 +2021,8 @@ class GuardApp:
                        "media_exempt": self.cfg.media_exempt,
                        "focus_debounce_sec": self.cfg.focus_debounce_sec, "dev_exit": self.cfg.dev_exit,
                        "interval_seconds": round(self.cfg.interval_sec, 1),
+                       "watch_limit_min": round(self.cfg.interval_sec / 60.0, 1),
+                       "mini_rest_sec": self.cfg.mini_rest_sec,
                        "background": self.cfg.background_image},
             "gate": {"answered": dict(self.gate.answers), "complete": self.gate.is_complete},
             "auth": self.procwatch.status(now),

@@ -252,6 +252,20 @@ class GuardMachine:
         self.phase = Phase.LOCKED
         return self.lock_left
 
+    def set_watch_limit(self, seconds: float) -> float:
+        """本次监测的观看预算（入口选择 30 分钟 / 1 小时 / 自定义）。
+
+        重新选时长 = 新的一轮预算：清空已看账本，从现在重新累计。
+        """
+        secs = max(300.0, min(float(seconds), 720.0 * 60.0))
+        self.cfg.interval_sec = secs
+        self.cfg.window_sec = max(float(self.cfg.window_sec), secs)
+        self.watch_log = []
+        self.watched = 0.0
+        self.cycle_used = 0.0
+        self.extra_left = 0.0
+        return secs
+
     def renew_from_lock(self, minutes: float, scale: float = 1.0) -> float:
         """锁定期内续期：最多续到本周期 5 分钟额度用完。返回授予秒数（0 = 额度已用完）。"""
         if self.phase != Phase.LOCKED:
@@ -310,6 +324,7 @@ class GuardMachine:
             "extra_left": self.extra_left,
             "lock_left": self.lock_left,
             "lock_kind": self.lock_kind,
+            "watch_limit_sec": self.cfg.interval_sec,
             "absent_sec": self.absent_sec,
             "interrupts": self.interrupts,
             "extends": self.extends,
@@ -332,6 +347,13 @@ class GuardMachine:
         self.extra_left = float(snap.get("extra_left", 0.0))
         self.lock_left = float(snap.get("lock_left", 0.0))
         self.lock_kind = str(snap.get("lock_kind", "") or "")
+        try:
+            limit = float(snap.get("watch_limit_sec") or 0.0)
+        except (TypeError, ValueError):
+            limit = 0.0
+        if limit > 0.0:
+            self.cfg.interval_sec = limit
+            self.cfg.window_sec = max(float(self.cfg.window_sec), limit)
         self.absent_sec = float(snap.get("absent_sec", 0.0))
         self.interrupts = int(snap.get("interrupts", 0))
         self.extends = int(snap.get("extends", 0))

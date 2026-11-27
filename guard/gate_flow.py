@@ -22,9 +22,8 @@ from pathlib import Path
 from . import clock, launcher
 from .cooldown import cooldown_view, resume_text
 from .config import load_config, save_config
-from .gate_store import is_configured, save_password, verify as verify_password
 from .ipc import ControlServer, send_command
-from .paths import gate_path, is_frozen
+from .paths import is_frozen
 from .store import Store
 
 DETACHED = 0x00000008
@@ -349,8 +348,6 @@ def run_entry(data_dir: Path, *, test_mode: bool = False, degrade: bool = False)
         cfg.browser_exe = chosen
         save_config(cfg, store.config_path)
 
-    gate = gate_path()
-    mode = "unlock" if is_configured(gate) else "setup"
     commands: "queue.Queue" = queue.Queue()
 
     def _handle(cmd: dict) -> dict:
@@ -369,24 +366,13 @@ def run_entry(data_dir: Path, *, test_mode: bool = False, degrade: bool = False)
 
     note = ""
     if degrade:
-        note = "降级模式（按住 Shift）：只校验密码，不启动守门员"
+        note = "降级模式（按住 Shift）：不启动守门员，直接打开浏览器"
     t0 = time.monotonic()
     result = {"result": "cancel", "reason": "destroyed"}
-    acl_info = None
     try:
-        from .gate_ui import run_auth
+        from .gate_ui import run_pick_minutes
 
-        def _save(pw: str) -> dict:
-            return save_password(pw, gate)
-
-        result = run_auth(
-            mode=mode,
-            verify=lambda pw: verify_password(pw, gate)[0],
-            save=_save,
-            commands=commands,
-            guard_note=note,
-        )
-        acl_info = (result or {}).get("acl")
+        result = run_pick_minutes(commands=commands, note=note)
     except Exception:
         store.log("gate_error", detail=traceback.format_exc(limit=2)[-400:])
         return 4
@@ -398,29 +384,31 @@ def run_entry(data_dir: Path, *, test_mode: bool = False, degrade: bool = False)
         store.log("gate_cancel", reason=result.get("reason") or "cancel")
         return 0
 
+    try:
+        minutes = int(result.get("minutes") or 0)
+    except Exception:
+        minutes = 0
+    if minutes < 5:
+        store.log("gate_cancel", reason="bad_minutes", minutes=result.get("minutes"))
+        return 0
+
     dur_ms = int((time.monotonic() - t0) * 1000)
-    store.log("gate_ok", duration_ms=dur_ms, mode=result.get("mode") or mode)
-    if acl_info:
-        store.log("gate_store", acl_ok=bool(acl_info.get("ok")), acl_detail=acl_info.get("detail"),
-                  bytes=acl_info.get("bytes"))
-        if not acl_info.get("ok"):
-            store.log("gate_store_acl_failed", detail=acl_info.get("detail"),
-                      raw=str(acl_info.get("raw"))[:200])
+    store.log("gate_ok", duration_ms=dur_ms, mode="pick", minutes=minutes)
 
     if degrade:
         try:
             if launcher.foreground(cfg):
-                store.log("gate_launch", exe=exe, mode="password_only_foreground")
+                store.log("gate_launch", exe=exe, mode="no_guard_foreground")
                 return 0
             launcher.launch(exe)
         except Exception as exc:
             store.log("gate_launch_failed", exe=exe, reason=f"{type(exc).__name__}: {exc}")
             _error_dialog("浏览器没有打开", f"拉起失败：{exc}\n\n可以直接双击浏览器，或改用桌面快捷方式。")
             return 3
-        store.log("gate_launch", exe=exe, mode="password_only")
+        store.log("gate_launch", exe=exe, mode="no_guard")
         return 0
 
-    # 密码已经过了，才允许看“守门员在不在/要不要拉起”（顺序不可前移）
+    # 时间已经选好，才允许看“守门员在不在/要不要拉起”
     alive, _detail = guard_health(data_dir)
     view = cooldown_view(store.load_state() or {}, clock.wall_now())
     if view["active"]:
@@ -489,6 +477,12 @@ def run_entry(data_dir: Path, *, test_mode: bool = False, degrade: bool = False)
         return 3
 
     store.log("gate_guard_ready", detail=why)
+    # 先把这个会话的观看预算交给守门员，再放行浏览器
+    try:
+        send_command(data_dir, {"cmd": "set_watch_limit", "minutes": minutes}, timeout=0.8)
+    except Exception:
+        store.log("gate_limit_failed", minutes=minutes,
+                  detail=traceback.format_exc(limit=1)[-200:])
     send_command(data_dir, {"cmd": "auth_unlock", "exe": exe, "ttl": TTL_SEC}, timeout=0.8)
 
     # 浏览器已经有窗口：推到后台（最小化）但不关闭，交给守门员接管计时；不再免密置前。

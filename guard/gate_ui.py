@@ -311,6 +311,144 @@ class AuthWindow:
             box.update({"ok": True})
 
 
+class PickWindow:
+    """入口时间选择窗：30 分钟 / 1 小时 / 自定义（分钟）。不含任何密码输入。"""
+
+    PRESETS = (30, 60)
+
+    def __init__(self, root: tk.Tk, *, commands=None, note: str = "",
+                 presets=None) -> None:
+        self.root = root
+        self.commands: "queue.Queue[dict]" = commands or queue.Queue()
+        self.presets = tuple(presets or self.PRESETS)
+        self.result: dict | None = None
+        self.message = ""
+        self._build(note)
+        self.root.after(80, self._poll)
+
+    def _build(self, note: str) -> None:
+        self.root.title("Tabbit Guard · 这次准备看多久？")
+        self.root.configure(bg=CREAM)
+        self.root.resizable(False, False)
+        self.root.geometry("480x330")
+        self.root.attributes("-topmost", False)
+        self.root.protocol("WM_DELETE_WINDOW", lambda: self.close("close"))
+        self.root.bind("<Escape>", lambda _e: self.close("esc"))
+
+        head = tk.Frame(self.root, bg=CREAM)
+        head.pack(fill="x", padx=30, pady=(26, 4))
+        tk.Label(head, text="这次准备看多久？", bg=CREAM, fg=INK,
+                 font=tk_face(19, True)).pack(anchor="w")
+        tk.Label(head, text="选一个时长开始计时；到点会先强制休息 30 秒。",
+                 bg=CREAM, fg=MUTED, font=tk_face(10)).pack(anchor="w", pady=(4, 0))
+
+        row = tk.Frame(self.root, bg=CREAM)
+        row.pack(fill="x", padx=30, pady=(16, 6))
+        for minutes in self.presets:
+            label = "1 小时" if minutes == 60 else f"{minutes} 分钟"
+            tk.Button(row, text=label, command=lambda m=minutes: self.choose(m),
+                      bg=CORAL, fg=WHITE, activebackground=CORAL_DEEP, activeforeground=WHITE,
+                      relief="flat", bd=0, font=tk_face(13, True), cursor="hand2",
+                      width=10, pady=10).pack(side="left", padx=(0, 10))
+
+        cus = tk.Frame(self.root, bg=CREAM)
+        cus.pack(fill="x", padx=30, pady=(6, 4))
+        tk.Label(cus, text="自定义", bg=CREAM, fg=INK_SOFT,
+                 font=tk_face(11)).pack(side="left")
+        self.entry = tk.Entry(cus, width=6, font=tk_face(13), relief="flat", bd=0,
+                              bg=WHITE, fg=INK, insertbackground=CORAL, justify="center")
+        self.entry.pack(side="left", padx=8, ipady=6)
+        self.entry.bind("<Return>", lambda _e: self.choose(self.entry.get()))
+        tk.Label(cus, text="分钟（5–720）", bg=CREAM, fg=MUTED,
+                 font=tk_face(10)).pack(side="left")
+        tk.Button(cus, text="开始", command=lambda: self.choose(self.entry.get()),
+                  bg=CORAL_SOFT, fg=INK, activebackground=CORAL, activeforeground=WHITE,
+                  relief="flat", bd=0, font=tk_face(11, True), cursor="hand2",
+                  padx=14, pady=4).pack(side="left", padx=8)
+
+        self.msg = tk.Label(self.root, text="", bg=CREAM, fg=CORAL_DEEP, font=tk_face(10))
+        self.msg.pack(anchor="w", padx=30)
+        if note:
+            tk.Label(self.root, text=note, bg=CREAM, fg=MUTED, font=tk_face(9),
+                     wraplength=420, justify="left").pack(anchor="w", padx=30, pady=(8, 0))
+        tk.Button(self.root, text="取消", command=lambda: self.close("cancel"),
+                  bg=CREAM, fg=MUTED, activebackground=CREAM, activeforeground=INK,
+                  relief="flat", bd=0, font=tk_face(10), cursor="hand2").pack(anchor="e", padx=26, pady=(6, 12))
+
+    def choose(self, minutes) -> None:
+        try:
+            value = int(str(minutes).strip())
+        except Exception:
+            self.msg.configure(text="请输入 5–720 之间的整数分钟")
+            return
+        if value < 5 or value > 720:
+            self.msg.configure(text="请输入 5–720 之间的整数分钟")
+            return
+        self.result = {"result": "ok", "minutes": value}
+        self._close_window()
+
+    def close(self, reason: str) -> None:
+        self.result = {"result": "cancel", "reason": reason}
+        self._close_window()
+
+    def _close_window(self) -> None:
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
+    def _poll(self) -> None:
+        try:
+            while True:
+                cmd, box = self.commands.get_nowait()
+                name = str(cmd.get("cmd") or "")
+                if name in ("pick", "pick_minutes"):
+                    self.choose(cmd.get("minutes") or 0)
+                    box.update({"ok": True})
+                elif name in ("close", "cancel"):
+                    self.close("remote")
+                    box.update({"ok": True})
+                else:
+                    box.update({"error": f"unknown:{name}"})
+        except queue.Empty:
+            pass
+        except Exception as exc:
+            self.msg.configure(text=f"{type(exc).__name__}: {exc}")
+        if self.result is None:
+            try:
+                self.root.after(80, self._poll)
+            except Exception:
+                pass
+
+
+def run_pick_minutes(*, commands=None, note: str = "", presets=None, on_window=None) -> dict:
+    """入口先问“这次看多久”，返回 {result:"ok", minutes:N} 或 {result:"cancel"}。"""
+    from .winutil import enable_dpi_awareness
+
+    enable_dpi_awareness()
+    root = tk.Tk()
+    win: PickWindow | None = None
+    try:
+        root.withdraw()
+        try:
+            from .ui import icons
+
+            icons.apply_window_icon(root)
+        except Exception:
+            pass
+        win = PickWindow(root, commands=commands, note=note, presets=presets)
+        if on_window:
+            on_window(win)
+        root.deiconify()
+        root.mainloop()
+    finally:
+        try:
+            root.destroy()
+        except Exception:
+            pass
+    return (win.result if win and win.result else {"result": "cancel", "reason": "destroyed"})
+
+
 def run_auth(*, mode: str, verify, save=None, commands=None, idle_sec: float | None = None,
              cooldown_sec: float | None = None, guard_note: str = "", on_window=None) -> dict:
     """建一个小 Tk 根窗口跑密码流程，返回 {result, reason?}；不残留任何窗口。"""

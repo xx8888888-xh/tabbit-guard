@@ -19,13 +19,13 @@ def guard_env(tmp_path, monkeypatch):
     monkeypatch.setattr(launcher, "find_browser_exe", lambda cfg: "C:/fake/Tabbit Browser.exe")
     monkeypatch.setattr(gate_flow, "guard_health", lambda *a, **k: (True, "tick_age_ms=200"))
     calls = {"auth": 0, "launch": 0, "minimize": 0, "foreground": 0, "ensure": 0,
-             "dialog": 0, "info": 0, "ensure_keep": None}
+             "dialog": 0, "info": 0, "ensure_keep": None, "cmds": []}
 
-    def fake_auth(**kwargs):
+    def fake_pick(**kwargs):
         calls["auth"] += 1
-        return {"result": "ok", "mode": "unlock", "acl": None}
+        return {"result": "ok", "minutes": 30}
 
-    monkeypatch.setattr("guard.gate_ui.run_auth", fake_auth)
+    monkeypatch.setattr("guard.gate_ui.run_pick_minutes", fake_pick)
     monkeypatch.setattr(launcher, "launch", lambda exe: calls.__setitem__("launch", calls["launch"] + 1))
     monkeypatch.setattr(launcher, "minimize", lambda cfg: (calls.__setitem__("minimize", calls["minimize"] + 1) or 1))
     monkeypatch.setattr(launcher, "foreground", lambda cfg: (calls.__setitem__("foreground", calls["foreground"] + 1) or True))
@@ -39,7 +39,8 @@ def guard_env(tmp_path, monkeypatch):
         return True, "already_running"
 
     monkeypatch.setattr(gate_flow, "ensure_guard", fake_ensure)
-    monkeypatch.setattr(gate_flow, "send_command", lambda *a, **k: {"ok": True})
+    monkeypatch.setattr(gate_flow, "send_command",
+                        lambda _d, cmd, **k: (calls["cmds"].append(cmd) or {"ok": True}))
     return calls
 
 
@@ -225,13 +226,36 @@ def test_entry_guard_failure_never_opens_browser(guard_env, tmp_path, monkeypatc
 
 
 def test_entry_cancel_does_not_touch_browser(guard_env, tmp_path, monkeypatch):
-    monkeypatch.setattr("guard.gate_ui.run_auth", lambda **k: {"result": "cancel", "reason": "esc"})
+    monkeypatch.setattr("guard.gate_ui.run_pick_minutes",
+                        lambda **k: {"result": "cancel", "reason": "esc"})
     rc = gate_flow.run_entry(tmp_path)
     assert rc == 0
     assert guard_env["launch"] == 0 and guard_env["minimize"] == 0 and guard_env["ensure"] == 0
 
 
-def test_entry_degrade_still_requires_password(guard_env, tmp_path):
+def test_entry_bad_minutes_cancels(guard_env, tmp_path, monkeypatch):
+    """自定义时长越界（<5 分钟）不启动浏览器，也不拉守门员。"""
+    monkeypatch.setattr("guard.gate_ui.run_pick_minutes",
+                        lambda **k: {"result": "ok", "minutes": 3})
+    rc = gate_flow.run_entry(tmp_path)
+    assert rc == 0
+    assert guard_env["launch"] == 0 and guard_env["ensure"] == 0
+
+
+def test_entry_sends_picked_minutes(guard_env, tmp_path, monkeypatch):
+    """入口选了 1 小时 → 先把预算交给守门员，再放行浏览器。"""
+    monkeypatch.setattr("guard.gate_ui.run_pick_minutes",
+                        lambda **k: {"result": "ok", "minutes": 60})
+    rc = gate_flow.run_entry(tmp_path)
+    assert rc == 0
+    cmds = guard_env["cmds"]
+    limit = [c for c in cmds if c.get("cmd") == "set_watch_limit"]
+    assert limit and limit[-1]["minutes"] == 60
+    assert any(c.get("cmd") == "auth_unlock" for c in cmds)
+    assert guard_env["launch"] + guard_env["minimize"] >= 1
+
+
+def test_entry_degrade_skips_guard(guard_env, tmp_path):
     rc = gate_flow.run_entry(tmp_path, degrade=True)
     assert rc == 0
     assert guard_env["auth"] == 1
