@@ -311,6 +311,259 @@ class AuthWindow:
             box.update({"ok": True})
 
 
+THEME_LABELS = {"cream": "奶油（默认）", "night": "夜间", "sticker": "贴纸"}
+
+
+class SettingsWindow:
+    """设置窗：基础节奏、计时口径、主题与界面背景。
+
+    保存时把改动合并进 config.json，并（若守门员在跑）发 reload_config 立即生效。
+    """
+
+    def __init__(self, master, *, config_path=None, data_dir=None, on_close=None) -> None:
+        from pathlib import Path
+
+        from .config import load_config
+
+        self._Path = Path
+        self.data_dir = Path(data_dir) if data_dir else Path(__file__).resolve().parent.parent / "data"
+        self.config_path = Path(config_path) if config_path else self.data_dir / "config.json"
+        self.cfg = load_config(self.config_path)
+        self.on_close = on_close
+        self.pending_bg: str | None = None     # None=保持不变；""=恢复默认
+        self.saved = False
+
+        self.win = tk.Toplevel(master)
+        self.win.title("Tabbit Guard · 设置")
+        self.win.configure(bg=CREAM)
+        self.win.resizable(False, False)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        self.win.bind("<Escape>", lambda _e: self.close())
+        self._build()
+        self.win.update_idletasks()
+        w, h = 620, max(520, self.win.winfo_reqheight())
+        x = master.winfo_rootx() + max(0, (master.winfo_width() - w) // 2)
+        y = master.winfo_rooty() + max(0, (master.winfo_height() - h) // 3)
+        self.win.geometry(f"{w}x{h}+{x}+{y}")
+        try:
+            self.win.transient(master)
+            self.win.grab_set()
+            self.win.focus_force()
+        except tk.TclError:
+            pass
+
+    # ---- 小工具
+    def _section(self, title: str) -> tk.Frame:
+        wrap = tk.Frame(self.win, bg=CREAM)
+        wrap.pack(fill="x", padx=26, pady=(14, 0))
+        tk.Label(wrap, text=title, bg=CREAM, fg=INK, font=tk_face(12, True)).pack(anchor="w")
+        body = tk.Frame(wrap, bg=CREAM)
+        body.pack(fill="x", pady=(6, 0))
+        return body
+
+    def _num_row(self, body, label: str, var, lo: int, hi: int, unit: str = "分钟") -> None:
+        row = tk.Frame(body, bg=CREAM)
+        row.pack(fill="x", pady=3)
+        tk.Label(row, text=label, bg=CREAM, fg=INK_SOFT, font=tk_face(10), width=18,
+                 anchor="w").pack(side="left")
+        tk.Spinbox(row, from_=lo, to=hi, increment=1, width=7, textvariable=var,
+                   font=tk_face(11), relief="solid", bd=1, bg=WHITE,
+                   buttonbackground=SAND).pack(side="left")
+        tk.Label(row, text=unit, bg=CREAM, fg=MUTED, font=tk_face(9)).pack(side="left", padx=6)
+
+    # ---- 界面
+    def _build(self) -> None:
+        tk.Label(self.win, text="设置", bg=CREAM, fg=INK, font=tk_face(18, True)).pack(anchor="w", padx=26, pady=(18, 0))
+        tk.Label(self.win, text="改完点保存即可，不用重启程序。", bg=CREAM, fg=MUTED,
+                 font=tk_face(9)).pack(anchor="w", padx=26)
+
+        body = self._section("节奏")
+        self.var_interval = tk.StringVar(value=f"{self.cfg.interval_min:g}")
+        self.var_lock = tk.StringVar(value=f"{self.cfg.lock_min:g}")
+        self.var_mini = tk.StringVar(value=f"{self.cfg.mini_rest_sec:g}")
+        self.var_extend = tk.StringVar(value=f"{self.cfg.cycle_extend_min:g}")
+        self._num_row(body, "默认观看时长", self.var_interval, 5, 720)
+        self._num_row(body, "强制休息时长", self.var_lock, 1, 120)
+        self._num_row(body, "看完先强制休息", self.var_mini, 5, 300, "秒")
+        self._num_row(body, "“继续看”额度", self.var_extend, 1, 60)
+
+        body2 = self._section("计时口径")
+        self.var_minimized = tk.BooleanVar(value=bool(self.cfg.count_when_minimized))
+        self.var_unfocused = tk.BooleanVar(value=bool(self.cfg.count_when_unfocused))
+        for text, var in (("浏览器最小化时继续计时", self.var_minimized),
+                          ("浏览器被遮挡（不在前台）时继续计时", self.var_unfocused)):
+            tk.Checkbutton(body2, text=text, variable=var, bg=CREAM, fg=INK,
+                           activebackground=CREAM, font=tk_face(10), selectcolor=WHITE,
+                           highlightthickness=0, bd=0).pack(anchor="w")
+
+        body3 = self._section("外观 / 界面背景")
+        row = tk.Frame(body3, bg=CREAM)
+        row.pack(fill="x", pady=3)
+        tk.Label(row, text="主题", bg=CREAM, fg=INK_SOFT, font=tk_face(10), width=18,
+                 anchor="w").pack(side="left")
+        self.var_theme = tk.StringVar(value=self.cfg.theme if self.cfg.theme in THEME_LABELS else "cream")
+        tk.OptionMenu(row, self.var_theme, *THEME_LABELS.keys()).configure(
+            font=tk_face(10), bg=WHITE, relief="solid", bd=1, highlightthickness=0)
+        row.winfo_children()[-1].pack(side="left")
+        self.lbl_theme = tk.Label(row, text="", bg=CREAM, fg=MUTED, font=tk_face(9))
+        self.lbl_theme.pack(side="left", padx=8)
+        self.var_theme.trace_add("write", lambda *_: self.lbl_theme.configure(
+            text=THEME_LABELS.get(self.var_theme.get(), "")))
+
+        row2 = tk.Frame(body3, bg=CREAM)
+        row2.pack(fill="x", pady=(6, 0))
+        tk.Label(row2, text="背景图片", bg=CREAM, fg=INK_SOFT, font=tk_face(10), width=18,
+                 anchor="w").pack(side="left")
+        self.lbl_bg = tk.Label(row2, text="", bg=CREAM, fg=MUTED, font=tk_face(9),
+                               anchor="w", width=25)
+        self.lbl_bg.pack(side="left")
+        for text, fn, w in (("选择图片…", self._pick_bg, 10), ("恢复默认", self._reset_bg, 8)):
+            tk.Button(row2, text=text, command=fn, bg=WHITE, fg=INK, font=tk_face(9),
+                      relief="solid", bd=1, padx=8, pady=3, width=w,
+                      cursor="hand2").pack(side="left", padx=4)
+
+        row3 = tk.Frame(body3, bg=CREAM)
+        row3.pack(fill="x", pady=(6, 0))
+        tk.Label(row3, text="背景模糊（0–12）", bg=CREAM, fg=INK_SOFT, font=tk_face(10),
+                 width=18, anchor="w").pack(side="left")
+        self.var_blur = tk.DoubleVar(value=float(self.cfg.background_blur))
+        tk.Scale(row3, from_=0, to=12, resolution=0.5, orient="horizontal", length=220,
+                 variable=self.var_blur, bg=CREAM, fg=INK, font=tk_face(9),
+                 highlightthickness=0, troughcolor=SAND, showvalue=True).pack(side="left")
+
+        foot = tk.Frame(self.win, bg=CREAM)
+        foot.pack(fill="x", padx=26, pady=(16, 16))
+        tk.Button(foot, text="保存设置", command=self.save, bg=CORAL, fg=WHITE,
+                  activebackground=CORAL_DEEP, activeforeground=WHITE, relief="flat", bd=0,
+                  font=tk_face(12, True), padx=20, pady=8, cursor="hand2").pack(side="left")
+        tk.Button(foot, text="取消", command=self.close, bg=CREAM, fg=MUTED, relief="flat", bd=0,
+                  font=tk_face(10), cursor="hand2").pack(side="left", padx=10)
+        self.lbl_msg = tk.Label(foot, text="", bg=CREAM, fg=CORAL_DEEP, font=tk_face(10))
+        self.lbl_msg.pack(side="left", padx=8)
+        self._refresh_bg_label()
+
+    def _refresh_bg_label(self) -> None:
+        if self.pending_bg is not None:
+            path = self.pending_bg
+        else:
+            path = self.cfg.background_image
+        self.lbl_bg.configure(text=(self._Path(path).name if path else "（默认奶油底）"))
+
+    def _pick_bg(self) -> None:
+        from tkinter import filedialog
+
+        path = filedialog.askopenfilename(
+            parent=self.win, title="选择界面背景图片",
+            filetypes=[("图片", "*.png *.jpg *.jpeg *.webp *.bmp"), ("所有文件", "*.*")])
+        if not path:
+            return
+        self.pending_bg = path
+        self._refresh_bg_label()
+
+    def _reset_bg(self) -> None:
+        self.pending_bg = ""
+        self._refresh_bg_label()
+
+    def save(self) -> None:
+        from .config import update_config
+
+        def _num(var, lo, hi, label):
+            try:
+                value = float(str(var.get()).strip())
+            except Exception:
+                raise ValueError(f"{label}要填数字")
+            if not (lo <= value <= hi):
+                raise ValueError(f"{label}必须在 {lo}–{hi} 之间")
+            return value
+
+        try:
+            interval = _num(self.var_interval, 5, 720, "默认观看时长")
+            lock = _num(self.var_lock, 1, 120, "强制休息时长")
+            mini = _num(self.var_mini, 5, 300, "看完先强制休息")
+            extend = _num(self.var_extend, 1, 60, "“继续看”额度")
+            changes = {
+                "interval_min": interval,
+                "lock_min": lock,
+                "mini_rest_sec": mini,
+                "cycle_extend_min": extend,
+                "theme": self.var_theme.get(),
+                "background_blur": float(self.var_blur.get()),
+                "count_when_minimized": bool(self.var_minimized.get()),
+                "count_when_unfocused": bool(self.var_unfocused.get()),
+            }
+            if self.pending_bg is not None:
+                if self.pending_bg:
+                    import shutil
+                    from pathlib import Path as _P
+
+                    ext = _P(self.pending_bg).suffix.lower() or ".png"
+                    dest = self.data_dir / f"background{ext}"
+                    self.data_dir.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(self.pending_bg, dest)
+                    changes["background_image"] = str(dest)
+                else:
+                    changes["background_image"] = ""
+            self.cfg = update_config(self.config_path, **changes)
+        except Exception as exc:
+            self.lbl_msg.configure(text=str(exc))
+            return
+
+        # 守门员在跑就叫它立刻重载配置（失败不影响已写盘的值）
+        try:
+            from .ipc import send_command
+
+            send_command(self.data_dir, {"cmd": "reload_config"}, timeout=0.8)
+        except Exception:
+            pass
+        try:
+            from .store import Store
+
+            Store(self.data_dir).log("settings_saved", interval_min=self.cfg.interval_min,
+                                     lock_min=self.cfg.lock_min, mini_rest_sec=self.cfg.mini_rest_sec,
+                                     theme=self.cfg.theme, background=bool(self.cfg.background_image))
+        except Exception:
+            pass
+        self.saved = True
+        self.close()
+
+    def close(self) -> None:
+        try:
+            self.win.grab_release()
+        except tk.TclError:
+            pass
+        try:
+            self.win.destroy()
+        except tk.TclError:
+            pass
+        if self.on_close:
+            try:
+                self.on_close(self.saved)
+            except Exception:
+                pass
+
+
+def run_settings(*, config_path=None, data_dir=None) -> dict:
+    """独立运行的设置窗（托盘/测试用）；返回 {result:"saved"|"cancel"}。"""
+    from .winutil import enable_dpi_awareness
+
+    enable_dpi_awareness()
+    root = tk.Tk()
+    root.withdraw()
+    state = {"saved": False}
+    win = None
+    try:
+        win = SettingsWindow(root, config_path=config_path, data_dir=data_dir,
+                             on_close=lambda saved: state.update(saved=saved))
+        root.mainloop()
+    finally:
+        try:
+            root.destroy()
+        except Exception:
+            pass
+    return {"result": "saved" if state["saved"] else "cancel",
+            "interval_min": getattr(win, "cfg", None).interval_min if win and state["saved"] else None}
+
+
 class PickWindow:
     """入口时间选择窗：30 分钟 / 1 小时 / 自定义（分钟）。不含任何密码输入。"""
 
@@ -330,13 +583,20 @@ class PickWindow:
         self.root.title("Tabbit Guard · 这次准备看多久？")
         self.root.configure(bg=CREAM)
         self.root.resizable(False, False)
-        self.root.geometry("480x330")
+        self.root.geometry("480x360")
         self.root.attributes("-topmost", False)
         self.root.protocol("WM_DELETE_WINDOW", lambda: self.close("close"))
         self.root.bind("<Escape>", lambda _e: self.close("esc"))
 
+        top = tk.Frame(self.root, bg=CREAM)
+        top.pack(fill="x", padx=30, pady=(14, 0))
+        tk.Label(top, text="Tabbit Guard", bg=CREAM, fg=MUTED, font=tk_face(10)).pack(side="left")
+        tk.Button(top, text="⚙ 设置", command=self.open_settings, bg=CREAM, fg=INK_SOFT,
+                  activebackground=SAND, activeforeground=INK, relief="flat", bd=0,
+                  font=tk_face(10), cursor="hand2", padx=8).pack(side="right")
+
         head = tk.Frame(self.root, bg=CREAM)
-        head.pack(fill="x", padx=30, pady=(26, 4))
+        head.pack(fill="x", padx=30, pady=(8, 4))
         tk.Label(head, text="这次准备看多久？", bg=CREAM, fg=INK,
                  font=tk_face(19, True)).pack(anchor="w")
         tk.Label(head, text="选一个时长开始计时；到点会先强制休息 30 秒。",
@@ -374,6 +634,16 @@ class PickWindow:
         tk.Button(self.root, text="取消", command=lambda: self.close("cancel"),
                   bg=CREAM, fg=MUTED, activebackground=CREAM, activeforeground=INK,
                   relief="flat", bd=0, font=tk_face(10), cursor="hand2").pack(anchor="e", padx=26, pady=(6, 12))
+
+    def open_settings(self) -> None:
+        """界面右上角的“⚙ 设置”：改节奏/计时口径/主题/背景，保存后立即生效。"""
+        try:
+            from .paths import data_dir
+
+            d = data_dir()
+            SettingsWindow(self.root, config_path=d / "config.json", data_dir=d)
+        except Exception as exc:
+            self.msg.configure(text=f"设置打开失败：{type(exc).__name__}")
 
     def choose(self, minutes) -> None:
         try:

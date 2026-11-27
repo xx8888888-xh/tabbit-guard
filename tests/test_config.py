@@ -1,7 +1,21 @@
 ﻿"""配置读写与校验。"""
 from __future__ import annotations
 
-from guard.config import Config, load_config, save_config
+import json
+
+from guard.config import Config, load_config, save_config, update_config
+
+
+def test_update_config_merges_and_normalizes(tmp_path):
+    """设置窗保存：只改指定字段，其余保持；未知字段忽略；normalized 后写回。"""
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps({"interval_min": 20, "lock_min": 5, "theme": "cream",
+                             "process_names": ["chrome"]}), encoding="utf-8")
+    cfg = update_config(p, interval_min=60, mini_rest_sec=45, theme="night", nope=1)
+    assert cfg.interval_min == 60.0 and cfg.mini_rest_sec == 45.0 and cfg.theme == "night"
+    assert cfg.lock_min == 5.0 and cfg.process_names == ["chrome"]
+    again = load_config(p)
+    assert again.interval_min == 60.0 and again.theme == "night" and again.mini_rest_sec == 45.0
 
 
 def test_defaults():

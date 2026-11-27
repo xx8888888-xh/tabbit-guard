@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -116,6 +116,17 @@ class Config:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def update_config(path: Path, **changes) -> Config:
+    """在现有 config.json 上改若干字段并写回（设置窗用；未知字段忽略）。"""
+    cfg = load_config(Path(path))
+    for key, value in changes.items():
+        if hasattr(cfg, key) and key in {f.name for f in fields(cfg)}:
+            setattr(cfg, key, value)
+    cfg = cfg.normalized()
+    save_config(cfg, Path(path))
+    return cfg
 
 
 def load_config(path: Path, problems: list[str] | None = None) -> Config:

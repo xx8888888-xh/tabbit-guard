@@ -207,8 +207,7 @@ class GuardApp:
                                         float(cmd.get("ttl") or 120.0))
             self.store.log("auth_unlock", exe=info["exe"], ttl=info["ttl"])
             return {"ok": True, **info}
-        if name == "set_watch_limit":
-            # 入口选了观看时长（30 分钟 / 1 小时 / 自定义）→ 本轮预算，从 0 重新累计
+        if name == "set_watch_limit":            # 入口选了观看时长（30 分钟 / 1 小时 / 自定义）→ 本轮预算，从 0 重新累计
             try:
                 secs = self.machine.set_watch_limit(float(cmd.get("minutes") or 0.0) * 60.0)
             except (TypeError, ValueError) as exc:
@@ -220,6 +219,17 @@ class GuardApp:
                            minutes=round(secs / 60.0, 1), source="gate")
             self._sync_tray_title(None)
             return {"ok": True, "seconds": secs}
+        if name == "reload_config":
+            # 设置窗保存后叫醒守门员，让新配置立刻生效（不用重启程序）
+            try:
+                from .config import load_config as _load_cfg
+
+                cfg = _load_cfg(self.store.config_path)
+                self.apply_config(cfg)
+                return {"ok": True, "interval_min": cfg.interval_min,
+                        "lock_min": cfg.lock_min, "mini_rest_sec": cfg.mini_rest_sec}
+            except Exception as exc:
+                return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         if name == "mem":
             return self.mem_report()
         if name in ("overlay_rect", "overlay_metrics"):
