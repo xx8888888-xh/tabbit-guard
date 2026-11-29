@@ -30,6 +30,8 @@ class Config:
     fullscreen_beep: bool = True
     # 提示音总开关：打断开始 / 30 秒冷静结束 / 10 分钟休息结束时各响一声（默认开）。
     sound_enabled: bool = True
+    # 常驻状态窗：启动时显示；用户关掉后记住，下次不再自动弹（托盘可随时开关）。
+    status_window: bool = True
     idle_max_sec: float = 90.0           # 前台但 90 秒内无键鼠输入 → 视为“人不在”
     media_exempt: bool = True            # 媒体豁免：浏览器有音频在播时，即使无输入也计时
     focus_debounce_sec: float = 1.0      # 前台/活跃判定去抖：连续 1 秒（2 个 0.5s 采样）为同一状态

@@ -137,6 +137,9 @@ class Panel:
         tk.Button(row4, text="保存设置", command=self._save, bg=CORAL, fg="white", font=FONT,
                   activebackground=CORAL_DEEP, activeforeground="white", relief="flat", padx=18, pady=6,
                   cursor="hand2").pack(side="left")
+        tk.Button(row4, text="显示/隐藏状态窗", command=self.app.toggle_status_window,
+                  bg=CARD, fg=INK, font=FONT_S, relief="solid", bd=1, padx=12, pady=4,
+                  cursor="hand2").pack(side="left", padx=10)
         self.lbl_saved = tk.Label(row4, text="", bg=BG, fg=MUTED, font=FONT_S)
         self.lbl_saved.pack(side="left", padx=10)
 

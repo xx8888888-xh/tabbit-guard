@@ -1,0 +1,39 @@
+"""状态窗要显示的两行字（纯逻辑，不依赖 Tk，方便单测）。
+
+规则：
+  · 正在看（counting / extend）→ 大字是“还有多久强制休息”的倒计时；
+  · 其他阶段 → 大字是当前状态（休息中 / 等选择 / 浏览器不在前台…）；
+  · 暂停/锁屏 → 明确写“已暂停”，不显示会误导的倒计时。
+"""
+from __future__ import annotations
+
+from .machine import Phase
+from .store import human_duration, mmss
+
+
+def status_text(machine, *, paused: bool = False, suspended: bool = False) -> tuple[str, str]:
+    """返回 (大字, 说明)。"""
+    if paused or suspended:
+        return ("已暂停", "计时暂停中，恢复后继续累计")
+
+    phase = machine.phase
+    if phase is Phase.COUNTING:
+        left = machine.next_interrupt_in()
+        return (f"距离强制休息 {mmss(left or 0)}",
+                f"本轮已看 {mmss(machine.session_watched)}")
+    if phase is Phase.EXTEND:
+        return (f"继续看剩余 {mmss(machine.extra_left)}",
+                f"用完立即强制休息 {human_duration(machine.cfg.lock_sec)}")
+    if phase is Phase.LOCKED:
+        if machine.lock_kind == "mini":
+            return (f"冷静休息 {mmss(machine.lock_left)}",
+                    "浏览器已收在任务栏；休息结束才能选择继续看")
+        return (f"强制休息 {mmss(machine.lock_left)}",
+                "浏览器保持最小化；结束后点开它才会问这次看多久")
+    if phase is Phase.INTERRUPT:
+        return ("该停一下了", "在提醒页选“继续看 5 分钟”，或直接去休息")
+    if phase is Phase.AWAIT_PICK:
+        return ("休息已结束", "浏览器仍收在任务栏；点开它会先问你这次看多久")
+    if phase is Phase.ABSENT:
+        return ("暂停计时", "浏览器不在前台；回到浏览器会继续累计")
+    return ("未开始", "点开浏览器时会先问你这次看多久")

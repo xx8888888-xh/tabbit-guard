@@ -91,6 +91,9 @@ class GuardApp:
         self._pick_boot_at = 0.0
         # 托盘/面板打开的设置窗（同一时刻只允许一个）
         self._settings_win = None
+        # 常驻状态窗：可随时开/关；visible 只由 Tk 主线程改，托盘勾选状态读它
+        self.status_window = None
+        self.status_window_visible = False
         self._suppress_try_at: dict[int, float] = {}
         self._suppress_log_at: dict[int, float] = {}
         # 这一轮被最小化过的浏览器窗口：禁看期结束时按这个名单还原。
@@ -183,6 +186,9 @@ class GuardApp:
             # 规则 1：每次启动都自动询问“这次看多久”。留 4 秒宽限，让入口那边
             # 已经选好的时长（set_watch_limit）先到达，避免同一轮弹两个选择窗。
             self._pick_boot_at = time.monotonic() + 4.0
+        if bool(getattr(self.cfg, "status_window", True)):
+            # 常驻状态窗：启动就亮出来（用户关掉后会记住，下次不再自动弹）
+            self.root.after(300, self.show_status_window)
         try:
             from .ui.tray import Tray
             self.tray = Tray(self)
@@ -245,6 +251,11 @@ class GuardApp:
                         "lock_min": cfg.lock_min, "mini_rest_sec": cfg.mini_rest_sec}
             except Exception as exc:
                 return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        if name == "status_window":
+            # 只入队：窗口必须在 Tk 主线程创建/显隐（控制通道在线程池里跑）
+            self.commands.put({"cmd": "status_window_show" if cmd.get("show", True)
+                               else "status_window_hide"})
+            return {"ok": True, "visible": bool(cmd.get("show", True))}
         if name == "mem":
             return self.mem_report()
         if name in ("overlay_rect", "overlay_metrics"):
@@ -277,6 +288,12 @@ class GuardApp:
                     self.choose_background()
                 elif name == "settings":
                     self.open_settings()
+                elif name == "toggle_status_window":
+                    self.toggle_status_window()
+                elif name == "status_window_show":
+                    self.show_status_window()
+                elif name == "status_window_hide":
+                    self.hide_status_window()
                 elif name == "export_diagnostics":
                     self.export_diagnostics(cmd.get("dir"), days=int(cmd.get("days") or 7))
                 elif name == "interrupt":
@@ -1408,6 +1425,58 @@ class GuardApp:
         self.store.log("restore_entry", target="none", phase=self.machine.phase.value)
         self._notify("现在没有在拦你", "没有进行中的禁止查看。")
 
+    def show_status_window(self) -> None:
+        """常驻状态窗：观看期显示“还有多久强制休息”，其他阶段显示当前状态。"""
+        if self.status_window is None:
+            try:
+                from .ui.status_window import StatusWindow
+
+                self.status_window = StatusWindow(self.root, self)
+            except Exception:
+                self.status_window = None
+                self.store.log("status_window_failed")
+                self.log.exception("创建状态窗失败")
+                return
+        try:
+            self.status_window.show()
+        except Exception:
+            self.log.exception("显示状态窗失败")
+            return
+        self.status_window_visible = True
+        if not bool(getattr(self.cfg, "status_window", True)):
+            self._persist_status_window(True)
+
+    def hide_status_window(self) -> None:
+        self.status_window_visible = False
+        if self.status_window is not None:
+            try:
+                self.status_window.hide()
+            except Exception:
+                pass
+
+    def toggle_status_window(self) -> None:
+        if self.status_window_visible:
+            self.hide_status_window()
+        else:
+            self.show_status_window()
+
+    def _on_status_window_hidden(self) -> None:
+        """用户点 X / Esc 关掉状态窗：记住“下次别自动弹”。"""
+        self.status_window_visible = False
+        if bool(getattr(self.cfg, "status_window", True)):
+            self._persist_status_window(False)
+
+    def _persist_status_window(self, visible: bool) -> None:
+        self.cfg.status_window = bool(visible)
+        try:
+            from .config import save_config
+
+            save_config(self.cfg, self.store.config_path)
+            self.watcher.baseline()
+        except Exception:
+            self.log.exception("保存状态窗开关失败")
+        self.store.log("status_window", visible=bool(visible))
+
     def open_settings(self) -> None:
         """托盘/面板入口：打开设置窗（单次观看时长 / 休息间隔 / 背景 / 主题）。
 
@@ -2157,6 +2226,7 @@ class GuardApp:
                     "overlay_pid": getattr(self.overlay or self.gate_window, "host_pid", None),
                     "selfcheck": self.selfcheck,
                     "tray": bool(self.tray is not None and getattr(self.tray, "alive", True)),
+                    "status_window": bool(self.status_window_visible),
                     "tray_title": getattr(self, "_tray_title", "Tabbit Guard"),
                     "remind_pending": bool(self._remind_pending),
                     "suppressing": bool(self._suppress_on),
