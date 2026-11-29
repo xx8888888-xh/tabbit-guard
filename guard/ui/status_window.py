@@ -1,8 +1,9 @@
-"""屏幕右边缘状态窗：鼠标碰右边缘才滑出，移开自动缩回。
+"""屏幕右下角状态窗：鼠标移到右下角那一块才滑出，移开自动缩回。
 
 - overrideredirect + toolwindow：没有标题栏、不占任务栏、不出现在 Alt+Tab；
 - 收起后直接 withdraw，屏幕上不留任何痕迹；
-- 每 120ms 看一次鼠标；碰到所在屏幕右边缘 2px 内滑出，离开面板 220ms 后缩回；
+- 每 120ms 看一次鼠标；进入所在屏右下角 HOT_W×HOT_H 的区域滑出，
+  离开面板与右下角区域 220ms 后缩回；
 - 不置顶、不抢焦点。
 """
 from __future__ import annotations
@@ -27,11 +28,16 @@ FONT_AVAIL = ("Microsoft YaHei UI", 10, "bold")
 FONT_TITLE = ("Microsoft YaHei UI", 9)
 
 W, H = 360, 214
-HOT_PX = 2          # 距所在屏右边缘 ≤2px 视为“碰到边缘”
+HOT_W, HOT_H = 140, 140   # 右下角热区：距右边缘 140px、距下边缘 140px 以内
 POLL_MS = 120       # 鼠标轮询
 LEAVE_MS = 220      # 离开面板后延迟收起，防手抖
 SLIDE_STEP_MS = 14
 SLIDE_STEPS = 7
+
+
+def in_hot_corner(px: int, py: int, rect) -> bool:
+    """鼠标是否在屏幕右下角的那一块热区里。"""
+    return px >= rect[2] - HOT_W and py >= rect[3] - HOT_H
 
 
 class StatusWindow:
@@ -61,7 +67,6 @@ class StatusWindow:
         self.lbl_avail.pack(anchor="w", padx=12, pady=(6, 0))
         self.lbl_footer = tk.Label(card, text="", bg=CARD, fg=MUTED, font=FONT_S, anchor="w")
         self.lbl_footer.pack(anchor="w", padx=12, pady=(4, 0))
-
         self._armed = False
         self._visible = False
         self._hiding = False
@@ -101,7 +106,7 @@ class StatusWindow:
         self._mon = self._monitor_at(px, py)
         rect = self._mon["rect"]
         work = self._mon.get("work") or rect
-        self._panel_y = max(rect[1] + 8, (work[1] + work[3] - H) // 2)
+        self._panel_y = max(rect[1] + 8, work[3] - H - 10)   # 贴右下角，压在任务栏上方
         right = rect[2]
         self._panel_x = right - W
         self._cancel_slide()
@@ -170,12 +175,13 @@ class StatusWindow:
             mon = self._monitor_at(px, py)
             right = mon["rect"][2]
             if not self._visible:
-                if px >= right - HOT_PX:
+                if in_hot_corner(px, py, mon["rect"]):
                     self._mon = mon
                     self.show_now()
             elif not self._hiding:
-                inside = (self._panel_x - 10 <= px <= right
-                          and self._panel_y - 26 <= py <= self._panel_y + H + 26)
+                in_hot = in_hot_corner(px, py, mon["rect"])
+                inside = in_hot or (self._panel_x - 10 <= px <= right
+                                    and self._panel_y - 26 <= py <= self._panel_y + H + 26)
                 if inside:
                     self._hide_deadline = 0.0
                 else:

@@ -7,6 +7,7 @@ from guard.app import GuardApp
 from guard.config import Config, load_config
 from guard.machine import GuardMachine, MachineConfig, Phase
 from guard.status_view import avail_text, status_text
+from guard.ui.status_window import in_hot_corner
 from guard.store import Store
 
 
@@ -100,6 +101,15 @@ def test_auto_hide_does_not_disable_edge_trigger(tmp_path):
     assert app.status_window_visible is False
     assert app.status_window_armed is True
     assert load_config(app.store.config_path).status_window is True
+
+
+def test_hot_zone_is_only_bottom_right_corner():
+    rect = [0, 0, 1920, 1080]
+    assert in_hot_corner(1919, 1079, rect) is True      # 正右下角
+    assert in_hot_corner(1830, 990, rect) is True       # 右下角 90px 范围
+    assert in_hot_corner(1919, 500, rect) is False      # 只在右边、不在下面
+    assert in_hot_corner(1000, 1079, rect) is False     # 只在下边、不在右边
+    assert in_hot_corner(1000, 500, rect) is False
 
 
 def test_disarm_persists_feature_off(tmp_path):
