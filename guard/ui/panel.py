@@ -125,6 +125,13 @@ class Panel:
                        variable=self.var_fs_beep, bg=BG, fg=INK, activebackground=BG,
                        font=FONT, selectcolor=CARD, highlightthickness=0, bd=0).pack(side="left")
 
+        row3c = tk.Frame(box, bg=BG)
+        row3c.pack(fill="x", padx=12, pady=(2, 2))
+        self.var_sound = tk.BooleanVar(value=bool(self.app.cfg.sound_enabled))
+        tk.Checkbutton(row3c, text="提示音（打断开始 / 冷静结束 / 休息结束）",
+                       variable=self.var_sound, bg=BG, fg=INK, activebackground=BG,
+                       font=FONT, selectcolor=CARD, highlightthickness=0, bd=0).pack(side="left")
+
         row4 = tk.Frame(box, bg=BG)
         row4.pack(fill="x", padx=12, pady=(6, 12))
         tk.Button(row4, text="保存设置", command=self._save, bg=CORAL, fg="white", font=FONT,
@@ -341,6 +348,7 @@ class Panel:
             cfg.count_when_minimized = bool(self.var_minimized.get())
             cfg.count_when_unfocused = bool(self.var_unfocused.get())
             cfg.fullscreen_beep = bool(self.var_fs_beep.get())
+            cfg.sound_enabled = bool(self.var_sound.get())
             cfg.process_names = [p.strip() for p in self.var_procs.get().split(",") if p.strip()]
             self.app.apply_config(cfg)
             self.lbl_saved.configure(text="已保存 ✓")

@@ -28,6 +28,8 @@ class Config:
     # 浏览器全屏把提醒页整层压住时：静音 Toast 只留痕，另播一声短提示音（默认开）。
     # 关掉只是不响，留痕/补发照走；系统静音时由系统自己跳过，不改音量。
     fullscreen_beep: bool = True
+    # 提示音总开关：打断开始 / 30 秒冷静结束 / 10 分钟休息结束时各响一声（默认开）。
+    sound_enabled: bool = True
     idle_max_sec: float = 90.0           # 前台但 90 秒内无键鼠输入 → 视为“人不在”
     media_exempt: bool = True            # 媒体豁免：浏览器有音频在播时，即使无输入也计时
     focus_debounce_sec: float = 1.0      # 前台/活跃判定去抖：连续 1 秒（2 个 0.5s 采样）为同一状态

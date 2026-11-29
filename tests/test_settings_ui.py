@@ -5,6 +5,7 @@ import json
 from types import SimpleNamespace
 
 from guard.app import GuardApp
+from guard.autostart import startup_command
 from guard.config import Config, load_config, save_config
 from guard.gate_ui import pick_presets
 from guard.store import Store
@@ -67,3 +68,25 @@ def test_settings_cancel_does_not_touch_config(tmp_path):
     before = app.cfg.interval_min
     app._on_settings_closed(False)
     assert app.cfg.interval_min == before
+
+
+def test_sound_enabled_roundtrip_and_legacy_default(tmp_path):
+    path = tmp_path / "config.json"
+    assert Config().sound_enabled is True                 # 老配置缺字段时默认开
+    save_config(Config(sound_enabled=False), path)
+    assert load_config(path).sound_enabled is False
+
+    app = _app(tmp_path)
+    app._beep("unit")                                    # test_mode：不响也不抛
+    app.cfg.sound_enabled = False
+    app._beep("unit")
+
+
+def test_autostart_command_is_hidden_and_detached():
+    cmd = startup_command()
+    assert "--hidden" in cmd and "--auto" in cmd
+    assert cmd.startswith('"')                           # 路径带空格也能正确解析
+    if getattr(__import__("sys"), "frozen", False):
+        assert "run.py" not in cmd
+    else:
+        assert "run.py" in cmd

@@ -835,7 +835,8 @@ class GuardApp:
         message = f"你在 Tabbit 里已经待了 {human_duration(self.machine.session_watched)}，先停一下下吧～"
         self._remind_pending = {"title": "该休息啦～", "message": message,
                                 "mode": "fullscreen", "at": time.monotonic()}
-        beep = bool(getattr(self.cfg, "fullscreen_beep", True))
+        beep = bool(getattr(self.cfg, "fullscreen_beep", True)) and bool(
+            getattr(self.cfg, "sound_enabled", True))
         self.store.log("reminder_suppressed", mode="fullscreen", qnus=state, beep=beep,
                        session_seconds=round(self.machine.session_watched, 1))
         self.log.info("全屏提醒被压住：发静音 Toast 留痕，提示音=%s", beep)
@@ -1057,6 +1058,7 @@ class GuardApp:
             self.show_interrupt()
             return
         self.store.log("mini_rest", seconds=round(secs, 1), phase=self.machine.phase.value)
+        self._beep("rest_begin")
         self._minimize_browser("mini_rest")
         self.close_overlay(restore_focus=False, wait=True)
         self._lock_last_shown = 0.0
@@ -1065,6 +1067,7 @@ class GuardApp:
     def _end_mini_rest(self) -> None:
         """强制休息结束 → 收起倒计时页，给出“继续看 5 分钟 / 去休息”的选择页。"""
         self.store.log("mini_rest_end", phase=self.machine.phase.value)
+        self._beep("mini_rest_end")
         self._lock_shown_left = None
         self._sync_tray_title(None)
         self.close_overlay(restore_focus=False, wait=True)
@@ -1159,7 +1162,20 @@ class GuardApp:
         self._pick_boot_at = 0.0
         self._sync_suppression()
         self.store.log("lock_end", phase=self.machine.phase.value, restored=0, kept_minimized=True)
+        self._beep("lock_end")
         self._notify("休息结束", "浏览器仍然收着；点开它的时候，会先问你这次看多久")
+
+    def _beep(self, reason: str) -> None:
+        """短提示音；受“设置 → 提示音”总开关控制，验收/单测模式不响。"""
+        if getattr(self, "test_mode", False) or not bool(getattr(self.cfg, "sound_enabled", True)):
+            return
+        try:
+            from .notify import play_alert_sound
+
+            ok = play_alert_sound()
+        except Exception:
+            ok = False
+        self.store.log("beep", reason=reason, ok=bool(ok))
 
     def _overlay_fallback(self, reason: str) -> None:
         """界面降级（WebView2 起不来/页面不认账）→ 事件 + guard.log 都要留原因。"""
@@ -2170,6 +2186,7 @@ class GuardApp:
                        "count_when_minimized": self.cfg.count_when_minimized,
                        "count_when_unfocused": self.cfg.count_when_unfocused,
                        "fullscreen_beep": self.cfg.fullscreen_beep,
+                       "sound_enabled": self.cfg.sound_enabled,
                        "time_scale": self.cfg.time_scale,
                        "window_min": self.cfg.window_min, "lock_min": self.cfg.lock_min,
                        "cycle_extend_min": self.cfg.cycle_extend_min, "idle_max_sec": self.cfg.idle_max_sec,

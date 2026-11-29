@@ -442,6 +442,25 @@ class SettingsWindow:
                  variable=self.var_blur, bg=CREAM, fg=INK, font=tk_face(9),
                  highlightthickness=0, troughcolor=SAND, showvalue=True).pack(side="left")
 
+        body4 = self._section("其他")
+        from . import autostart
+
+        self.var_autostart = tk.BooleanVar(value=bool(autostart.is_enabled()))
+        self.var_sound = tk.BooleanVar(value=bool(self.cfg.sound_enabled))
+        tk.Checkbutton(body4, text="开机自动启动（随 Windows 登录在后台运行，不需要管理员）",
+                       variable=self.var_autostart, bg=CREAM, fg=INK, activebackground=CREAM,
+                       font=tk_face(10), selectcolor=WHITE, highlightthickness=0,
+                       bd=0).pack(anchor="w")
+        row_snd = tk.Frame(body4, bg=CREAM)
+        row_snd.pack(fill="x", pady=(4, 0))
+        tk.Checkbutton(row_snd, text="提示音（打断开始 / 冷静结束 / 休息结束）",
+                       variable=self.var_sound, bg=CREAM, fg=INK, activebackground=CREAM,
+                       font=tk_face(10), selectcolor=WHITE, highlightthickness=0,
+                       bd=0).pack(side="left")
+        tk.Button(row_snd, text="试听", command=self._preview_sound, bg=WHITE, fg=INK,
+                  font=tk_face(9), relief="solid", bd=1, padx=8, pady=2,
+                  cursor="hand2").pack(side="left", padx=10)
+
         foot = tk.Frame(self.win, bg=CREAM)
         foot.pack(fill="x", padx=26, pady=(16, 16))
         tk.Button(foot, text="保存设置", command=self.save, bg=CORAL, fg=WHITE,
@@ -475,6 +494,14 @@ class SettingsWindow:
         self.pending_bg = ""
         self._refresh_bg_label()
 
+    def _preview_sound(self) -> None:
+        try:
+            from .notify import play_alert_sound
+
+            play_alert_sound()
+        except Exception:
+            pass
+
     def save(self) -> None:
         from .config import update_config
 
@@ -492,6 +519,12 @@ class SettingsWindow:
             lock = _num(self.var_lock, 1, 120, "休息间隔")
             mini = _num(self.var_mini, 5, 300, "看完先强制休息")
             extend = _num(self.var_extend, 1, 60, "“继续看”额度")
+            # 自启是系统状态，先落地；写不进去就别静默吞掉，直接提示并留在设置窗
+            from . import autostart
+
+            want_auto = bool(self.var_autostart.get())
+            if want_auto != autostart.is_enabled() and not autostart.set_enabled(want_auto):
+                raise ValueError("开机自启写入失败（可能被系统策略限制）")
             changes = {
                 "interval_min": interval,
                 "lock_min": lock,
@@ -501,6 +534,7 @@ class SettingsWindow:
                 "background_blur": float(self.var_blur.get()),
                 "count_when_minimized": bool(self.var_minimized.get()),
                 "count_when_unfocused": bool(self.var_unfocused.get()),
+                "sound_enabled": bool(self.var_sound.get()),
             }
             if self.pending_bg is not None:
                 if self.pending_bg:
@@ -531,7 +565,9 @@ class SettingsWindow:
 
             Store(self.data_dir).log("settings_saved", interval_min=self.cfg.interval_min,
                                      lock_min=self.cfg.lock_min, mini_rest_sec=self.cfg.mini_rest_sec,
-                                     theme=self.cfg.theme, background=bool(self.cfg.background_image))
+                                     theme=self.cfg.theme, background=bool(self.cfg.background_image),
+                                     sound=bool(self.cfg.sound_enabled),
+                                     autostart=bool(autostart.is_enabled()))
         except Exception:
             pass
         self.saved = True
