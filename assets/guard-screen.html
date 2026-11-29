@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="cream" data-guard-version="1.0.0+32f737ebb74a">
+<html lang="zh-CN" data-theme="cream" data-motion="off" data-guard-version="1.0.0+66dd933ab0f1">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -2168,7 +2168,9 @@ window.__GUARD_DEMO_DEFAULT__ = false;
   var DEMO_ALLOWED = true;
   var DEMO_DEFAULT = !!window.__GUARD_DEMO_DEFAULT__;
   var REDUCED = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  var MOTION_OFF = ["off", "0", "false"].indexOf(params.get("motion")) >= 0;
+  /* 默认静态：星点闪烁、微尘漂移、入场 stagger 全部关闭；只有显式 ?motion=on 才开。
+     守门页不是宣传页，背景忽明忽暗会被误认为卡顿/闪烁。 */
+  var MOTION_ON = ["on", "1", "true"].indexOf(params.get("motion")) >= 0;
   var STATIC = params.get("static") === "1" ||
                document.documentElement.getAttribute("data-static") === "1";
 
@@ -2238,7 +2240,7 @@ window.__GUARD_DEMO_DEFAULT__ = false;
     photoSource: null,
     persistReady: false,
     demo: false,
-    motion: !REDUCED && !MOTION_OFF,
+    motion: !REDUCED && MOTION_ON,
     scale: 100,
     mode: "interrupt"
   };
@@ -3374,7 +3376,7 @@ window.__GUARD_DEMO_DEFAULT__ = false;
     try {
       window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", function (e) {
         REDUCED = e.matches;
-        state.motion = !REDUCED && !MOTION_OFF;
+        state.motion = !REDUCED && MOTION_ON;
         document.documentElement.setAttribute("data-motion", state.motion ? "on" : "off");
         if (state.motion) buildMotes();
         else if (el.motes) el.motes.textContent = "";
@@ -3475,10 +3477,16 @@ window.__GUARD_DEMO_DEFAULT__ = false;
     if (typeof options.vignette === "number") setVignetteLocal(options.vignette);
     if (options.scale !== undefined) applyScaleLocal(options.scale, true);
     if (options.background !== undefined) {
-      if (options.background) {
-        setBackgroundLocal(options.background);
-      } else {
-        clearBackgroundLocal();
+      /* 每秒的倒计时 update 都会带上同一个背景路径；只有真的换了图才重新加载，
+         否则 setBackgroundLocal 每次都会做一次 A/B 图层交叉淡入 → 背景忽明忽暗。 */
+      var wantBg = options.background || "";
+      var curBg = state.photoSource || "";
+      if (wantBg !== curBg) {
+        if (wantBg) {
+          setBackgroundLocal(wantBg);
+        } else {
+          clearBackgroundLocal();
+        }
       }
     }
     if (options.remainingSeconds !== undefined) syncTimerLocal(options.remainingSeconds);
