@@ -91,10 +91,21 @@ def test_status_window_visibility_is_persisted(tmp_path):
     assert load_config(app.store.config_path).status_window is True
 
 
-def test_hiding_window_remembers_closed_state(tmp_path):
+def test_auto_hide_does_not_disable_edge_trigger(tmp_path):
+    """鼠标移开自动收起只是 visible=False，不能把“碰边弹出”功能关掉。"""
+    app = _app(tmp_path)
+    app._on_status_visibility(True)
+    assert app.status_window_visible is True
+    app._on_status_visibility(False)
+    assert app.status_window_visible is False
+    assert app.status_window_armed is True
+    assert load_config(app.store.config_path).status_window is True
+
+
+def test_disarm_persists_feature_off(tmp_path):
     app = _app(tmp_path)
     app.cfg.status_window = True
-    app.status_window_visible = True
-    app._on_status_window_hidden()
-    assert app.status_window_visible is False
+    app.status_window_armed = True
+    app.disarm_status_window()
+    assert app.status_window_armed is False
     assert load_config(app.store.config_path).status_window is False

@@ -1,13 +1,16 @@
-"""常驻的小状态窗：随时可开可关，不置顶、不抢焦点、不进任务栏图标流。
+"""屏幕右边缘状态窗：鼠标碰右边缘才滑出，移开自动缩回。
 
-- 观看期显示“距离强制休息 mm:ss”；
-- 休息/等选择/浏览器不在前台时显示当前状态；
-- 底部一行是今天的累计观看（只读）。
+- overrideredirect + toolwindow：没有标题栏、不占任务栏、不出现在 Alt+Tab；
+- 收起后直接 withdraw，屏幕上不留任何痕迹；
+- 每 120ms 看一次鼠标；碰到所在屏幕右边缘 2px 内滑出，离开面板 220ms 后缩回；
+- 不置顶、不抢焦点。
 """
 from __future__ import annotations
 
+import time
 import tkinter as tk
 
+from .. import winutil
 from ..status_view import avail_text, status_text
 from ..store import human_duration
 from . import theme as T
@@ -21,94 +24,260 @@ FONT = ("Microsoft YaHei UI", 10)
 FONT_BIG = ("Microsoft YaHei UI", 17, "bold")
 FONT_S = ("Microsoft YaHei UI", 9)
 FONT_AVAIL = ("Microsoft YaHei UI", 10, "bold")
+FONT_TITLE = ("Microsoft YaHei UI", 9)
 
-W, H = 360, 198
+W, H = 360, 214
+HOT_PX = 2          # 距所在屏右边缘 ≤2px 视为“碰到边缘”
+POLL_MS = 120       # 鼠标轮询
+LEAVE_MS = 220      # 离开面板后延迟收起，防手抖
+SLIDE_STEP_MS = 14
+SLIDE_STEPS = 7
 
 
 class StatusWindow:
-    def __init__(self, root: tk.Misc, app) -> None:
+    def __init__(self, root: tk.Misc, app, *, on_visibility=None) -> None:
         self.app = app
+        self.on_visibility = on_visibility
         self.win = tk.Toplevel(root)
-        self.win.title("Tabbit Guard · 状态")
+        self.win.overrideredirect(True)
+        try:
+            self.win.attributes("-toolwindow", True)   # 不进任务栏 / Alt+Tab
+        except tk.TclError:
+            pass
         self.win.configure(bg=BG)
-        self.win.resizable(False, False)
-        self.win.protocol("WM_DELETE_WINDOW", self.hide)
-        self.win.bind("<Escape>", lambda _e: self.hide())
-        self._job = None
-
-        sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
-        self.win.geometry(f"{W}x{H}+{max(0, sw - W - 24)}+{max(0, sh - H - 96)}")
-
-        card = tk.Frame(self.win, bg=CARD, highlightbackground="#F0DED2", highlightthickness=1)
-        card.pack(fill="both", expand=True, padx=12, pady=12)
-        self.lbl_big = tk.Label(card, text="正在读取…", bg=CARD, fg=INK, font=FONT_BIG)
-        self.lbl_big.pack(anchor="w", padx=14, pady=(14, 2))
-        self.lbl_detail = tk.Label(card, text="", bg=CARD, fg=MUTED, font=FONT,
-                                   anchor="w", justify="left", wraplength=W - 52)
-        self.lbl_detail.pack(anchor="w", padx=14)
-        self.lbl_avail = tk.Label(card, text="", bg=CARD, fg=INK, font=FONT_AVAIL,
-                                  anchor="w", justify="left", wraplength=W - 52)
-        self.lbl_avail.pack(anchor="w", padx=14, pady=(6, 0))
-        self.lbl_footer = tk.Label(card, text="", bg=CARD, fg=MUTED, font=FONT_S, anchor="w")
-        self.lbl_footer.pack(anchor="w", padx=14, pady=(6, 0))
         self.win.withdraw()
 
-    # ---- 显隐
+        card = tk.Frame(self.win, bg=CARD, highlightbackground="#EAD7C9", highlightthickness=1)
+        card.pack(fill="both", expand=True, padx=6, pady=6)
+        tk.Label(card, text="Tabbit Guard · 状态（鼠标移开自动收起）", bg=CARD, fg=MUTED,
+                 font=FONT_TITLE).pack(anchor="w", padx=12, pady=(8, 0))
+        self.lbl_big = tk.Label(card, text="正在读取…", bg=CARD, fg=INK, font=FONT_BIG)
+        self.lbl_big.pack(anchor="w", padx=12, pady=(2, 0))
+        self.lbl_detail = tk.Label(card, text="", bg=CARD, fg=MUTED, font=FONT,
+                                   anchor="w", justify="left", wraplength=W - 44)
+        self.lbl_detail.pack(anchor="w", padx=12)
+        self.lbl_avail = tk.Label(card, text="", bg=CARD, fg=INK, font=FONT_AVAIL,
+                                  anchor="w", justify="left", wraplength=W - 44)
+        self.lbl_avail.pack(anchor="w", padx=12, pady=(6, 0))
+        self.lbl_footer = tk.Label(card, text="", bg=CARD, fg=MUTED, font=FONT_S, anchor="w")
+        self.lbl_footer.pack(anchor="w", padx=12, pady=(4, 0))
+
+        self._armed = False
+        self._visible = False
+        self._hiding = False
+        self._mon = None
+        self._panel_x = 0
+        self._panel_y = 0
+        self._poll_job = None
+        self._refresh_job = None
+        self._slide_job = None
+        self._hide_deadline = 0.0
+
+    # ---- 对外
+    def arm(self) -> None:
+        """启用“碰右边缘弹出”；启用后仍保持隐藏，直到鼠标真的碰到边缘。"""
+        self._armed = True
+        self._schedule_poll()
+
+    def disarm(self) -> None:
+        self._armed = False
+        self._cancel_poll()
+        self.hide_now(instant=True)
+
+    def is_armed(self) -> bool:
+        return self._armed
+
     def is_visible(self) -> bool:
         try:
             return bool(self.win.winfo_exists()) and self.win.state() != "withdrawn"
         except tk.TclError:
             return False
 
-    def show(self) -> None:
-        try:
-            self.win.deiconify()
-            self.win.lift()          # 只提到普通层，不置顶、不抢焦点
-        except tk.TclError:
+    def show_now(self) -> None:
+        if self._visible and not self._hiding:
+            self._refresh()
             return
+        px, py = winutil.active_point()
+        self._mon = self._monitor_at(px, py)
+        rect = self._mon["rect"]
+        work = self._mon.get("work") or rect
+        self._panel_y = max(rect[1] + 8, (work[1] + work[3] - H) // 2)
+        right = rect[2]
+        self._panel_x = right - W
+        self._cancel_slide()
+        self._hiding = False
+        self.win.geometry(f"{W}x{H}+{right}+{self._panel_y}")   # 从屏幕外开始
+        self.win.deiconify()
+        self.win.lift()
+        self._visible = True
+        self._notify()
         self._refresh()
-        self._schedule()
+        self._slide_to(self._panel_x)
+        self._schedule_refresh()
 
-    def hide(self) -> None:
-        self._cancel()
-        try:
+    def hide_now(self, instant: bool = False) -> None:
+        if not self.is_visible():
+            self._visible = False
+            self._notify()
+            return
+        if instant:
+            self._cancel_slide()
+            self._cancel_refresh()
             self.win.withdraw()
-        except tk.TclError:
-            pass
-        try:
-            self.app._on_status_window_hidden()
-        except Exception:
-            pass
+            self._visible = False
+            self._hiding = False
+            self._hide_deadline = 0.0
+            self._notify()
+            return
+        if self._hiding:
+            return
+        rect = (self._mon or {}).get("rect") or [0, 0, W, H]
+        self._hiding = True
+        self._slide_to(rect[2], on_done=self._finish_hide)
 
     def destroy(self) -> None:
-        self._cancel()
+        self._cancel_poll()
+        self._cancel_refresh()
+        self._cancel_slide()
         try:
             self.win.destroy()
         except tk.TclError:
             pass
 
-    # ---- 刷新
-    def _schedule(self) -> None:
-        self._cancel()
+    # ---- 鼠标轮询
+    def _schedule_poll(self) -> None:
+        if not self._armed or self._poll_job is not None:
+            return
         try:
-            self._job = self.win.after(500, self._tick)
+            self._poll_job = self.win.after(POLL_MS, self._poll)
         except tk.TclError:
-            self._job = None
+            self._poll_job = None
 
-    def _cancel(self) -> None:
-        if self._job is not None:
+    def _cancel_poll(self) -> None:
+        if self._poll_job is not None:
             try:
-                self.win.after_cancel(self._job)
+                self.win.after_cancel(self._poll_job)
             except tk.TclError:
                 pass
-            self._job = None
+            self._poll_job = None
+
+    def _poll(self) -> None:
+        self._poll_job = None
+        if not self._armed:
+            return
+        try:
+            px, py = winutil.active_point()
+            mon = self._monitor_at(px, py)
+            right = mon["rect"][2]
+            if not self._visible:
+                if px >= right - HOT_PX:
+                    self._mon = mon
+                    self.show_now()
+            elif not self._hiding:
+                inside = (self._panel_x - 10 <= px <= right
+                          and self._panel_y - 26 <= py <= self._panel_y + H + 26)
+                if inside:
+                    self._hide_deadline = 0.0
+                else:
+                    now = time.monotonic()
+                    if self._hide_deadline == 0.0:
+                        self._hide_deadline = now + LEAVE_MS / 1000.0
+                    elif now >= self._hide_deadline:
+                        self._hide_deadline = 0.0
+                        self.hide_now()
+        except Exception:
+            pass
+        finally:
+            self._schedule_poll()
+
+    def _monitor_at(self, x: int, y: int) -> dict:
+        try:
+            mons = winutil.monitors()
+        except Exception:
+            mons = []
+        for mon in mons:
+            r = mon["rect"]
+            if r[0] <= x < r[2] and r[1] <= y < r[3]:
+                return mon
+        return next((m for m in mons if m.get("primary")), mons[0] if mons else
+                    {"rect": [0, 0, self.win.winfo_screenwidth(), self.win.winfo_screenheight()],
+                     "work": [0, 0, self.win.winfo_screenwidth(), self.win.winfo_screenheight()]})
+
+    # ---- 滑入 / 滑出
+    def _slide_to(self, target_x: int, on_done=None) -> None:
+        self._cancel_slide()
+        try:
+            start = self.win.winfo_x()
+        except tk.TclError:
+            return
+
+        def step(i: int = 0) -> None:
+            self._slide_job = None
+            if i >= SLIDE_STEPS:
+                try:
+                    self.win.geometry(f"{W}x{H}+{target_x}+{self._panel_y}")
+                except tk.TclError:
+                    pass
+                if on_done:
+                    on_done()
+                return
+            x = int(round(start + (target_x - start) * (i + 1) / SLIDE_STEPS))
+            try:
+                self.win.geometry(f"{W}x{H}+{x}+{self._panel_y}")
+                self._slide_job = self.win.after(SLIDE_STEP_MS, lambda: step(i + 1))
+            except tk.TclError:
+                self._slide_job = None
+
+        step(0)
+
+    def _cancel_slide(self) -> None:
+        if self._slide_job is not None:
+            try:
+                self.win.after_cancel(self._slide_job)
+            except tk.TclError:
+                pass
+            self._slide_job = None
+
+    def _finish_hide(self) -> None:
+        self._cancel_refresh()
+        try:
+            self.win.withdraw()
+        except tk.TclError:
+            pass
+        self._visible = False
+        self._hiding = False
+        self._hide_deadline = 0.0
+        self._notify()
+
+    def _notify(self) -> None:
+        if self.on_visibility:
+            try:
+                self.on_visibility(bool(self._visible))
+            except Exception:
+                pass
+
+    # ---- 内容刷新
+    def _schedule_refresh(self) -> None:
+        self._cancel_refresh()
+        try:
+            self._refresh_job = self.win.after(500, self._tick)
+        except tk.TclError:
+            self._refresh_job = None
+
+    def _cancel_refresh(self) -> None:
+        if self._refresh_job is not None:
+            try:
+                self.win.after_cancel(self._refresh_job)
+            except tk.TclError:
+                pass
+            self._refresh_job = None
 
     def _tick(self) -> None:
+        self._refresh_job = None
         if not self.is_visible():
-            self._job = None
             return
         self._refresh()
-        self._schedule()
+        self._schedule_refresh()
 
     def _refresh(self) -> None:
         try:
@@ -131,4 +300,4 @@ class StatusWindow:
             counting = self.app.machine.phase.value in ("counting", "extend")
             self.lbl_big.configure(fg=CORAL if counting else INK)
         except tk.TclError:
-            self._job = None
+            self._refresh_job = None

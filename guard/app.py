@@ -91,9 +91,10 @@ class GuardApp:
         self._pick_boot_at = 0.0
         # 托盘/面板打开的设置窗（同一时刻只允许一个）
         self._settings_win = None
-        # 常驻状态窗：可随时开/关；visible 只由 Tk 主线程改，托盘勾选状态读它
+        # 右边缘状态窗：可随时启用/停用；visible 只由 Tk 主线程改，托盘勾选读 armed
         self.status_window = None
         self.status_window_visible = False
+        self.status_window_armed = bool(getattr(cfg, "status_window", True))
         self._suppress_try_at: dict[int, float] = {}
         self._suppress_log_at: dict[int, float] = {}
         # 这一轮被最小化过的浏览器窗口：禁看期结束时按这个名单还原。
@@ -187,8 +188,8 @@ class GuardApp:
             # 已经选好的时长（set_watch_limit）先到达，避免同一轮弹两个选择窗。
             self._pick_boot_at = time.monotonic() + 4.0
         if bool(getattr(self.cfg, "status_window", True)):
-            # 常驻状态窗：启动就亮出来（用户关掉后会记住，下次不再自动弹）
-            self.root.after(300, self.show_status_window)
+            # 右边缘状态窗：启动时只“启用”，不显示；鼠标碰到屏幕右边缘才滑出
+            self.root.after(300, self.arm_status_window)
         try:
             from .ui.tray import Tray
             self.tray = Tray(self)
@@ -1425,49 +1426,72 @@ class GuardApp:
         self.store.log("restore_entry", target="none", phase=self.machine.phase.value)
         self._notify("现在没有在拦你", "没有进行中的禁止查看。")
 
-    def show_status_window(self) -> None:
-        """常驻状态窗：观看期显示“还有多久强制休息”，其他阶段显示当前状态。"""
-        if self.status_window is None:
-            try:
-                from .ui.status_window import StatusWindow
-
-                self.status_window = StatusWindow(self.root, self)
-            except Exception:
-                self.status_window = None
-                self.store.log("status_window_failed")
-                self.log.exception("创建状态窗失败")
-                return
+    def _ensure_status_window(self) -> bool:
+        if self.status_window is not None:
+            return True
         try:
-            self.status_window.show()
+            from .ui.status_window import StatusWindow
+
+            self.status_window = StatusWindow(self.root, self,
+                                              on_visibility=self._on_status_visibility)
+            return True
         except Exception:
-            self.log.exception("显示状态窗失败")
+            self.status_window = None
+            self.store.log("status_window_failed")
+            self.log.exception("创建状态窗失败")
+            return False
+
+    def arm_status_window(self, *, persist: bool = False) -> None:
+        """启用“鼠标碰到屏幕右边缘自动滑出”的状态窗（启用时仍保持隐藏）。"""
+        if not self._ensure_status_window():
             return
-        self.status_window_visible = True
-        if not bool(getattr(self.cfg, "status_window", True)):
+        try:
+            self.status_window.arm()
+        except Exception:
+            self.log.exception("启用边缘状态窗失败")
+            return
+        self.status_window_armed = True
+        if persist and not bool(getattr(self.cfg, "status_window", True)):
             self._persist_status_window(True)
 
-    def hide_status_window(self) -> None:
-        self.status_window_visible = False
+    def disarm_status_window(self, *, persist: bool = True) -> None:
+        self.status_window_armed = False
         if self.status_window is not None:
             try:
-                self.status_window.hide()
+                self.status_window.disarm()
+            except Exception:
+                pass
+        if persist and bool(getattr(self.cfg, "status_window", True)):
+            self._persist_status_window(False)
+
+    def show_status_window(self) -> None:
+        """手动/诊断：立即滑出状态窗（同时确保边缘触发已启用）。"""
+        self.arm_status_window()
+        if self.status_window is not None:
+            try:
+                self.status_window.show_now()
+            except Exception:
+                self.log.exception("显示状态窗失败")
+
+    def hide_status_window(self) -> None:
+        if self.status_window is not None:
+            try:
+                self.status_window.hide_now(instant=True)
             except Exception:
                 pass
 
     def toggle_status_window(self) -> None:
-        if self.status_window_visible:
-            self.hide_status_window()
+        if bool(getattr(self, "status_window_armed", False)):
+            self.disarm_status_window()
         else:
-            self.show_status_window()
+            self.arm_status_window(persist=True)
 
-    def _on_status_window_hidden(self) -> None:
-        """用户点 X / Esc 关掉状态窗：记住“下次别自动弹”。"""
-        self.status_window_visible = False
-        if bool(getattr(self.cfg, "status_window", True)):
-            self._persist_status_window(False)
+    def _on_status_visibility(self, visible: bool) -> None:
+        """边缘滑出/缩回：只更新显示状态，不影响“是否启用”。"""
+        self.status_window_visible = bool(visible)
 
-    def _persist_status_window(self, visible: bool) -> None:
-        self.cfg.status_window = bool(visible)
+    def _persist_status_window(self, enabled: bool) -> None:
+        self.cfg.status_window = bool(enabled)
         try:
             from .config import save_config
 
@@ -1475,7 +1499,7 @@ class GuardApp:
             self.watcher.baseline()
         except Exception:
             self.log.exception("保存状态窗开关失败")
-        self.store.log("status_window", visible=bool(visible))
+        self.store.log("status_window", enabled=bool(enabled))
 
     def open_settings(self) -> None:
         """托盘/面板入口：打开设置窗（单次观看时长 / 休息间隔 / 背景 / 主题）。
@@ -2227,6 +2251,7 @@ class GuardApp:
                     "selfcheck": self.selfcheck,
                     "tray": bool(self.tray is not None and getattr(self.tray, "alive", True)),
                     "status_window": bool(self.status_window_visible),
+                    "status_window_armed": bool(getattr(self, "status_window_armed", False)),
                     "tray_title": getattr(self, "_tray_title", "Tabbit Guard"),
                     "remind_pending": bool(self._remind_pending),
                     "suppressing": bool(self._suppress_on),
