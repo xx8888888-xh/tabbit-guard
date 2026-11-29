@@ -37,3 +37,23 @@ def status_text(machine, *, paused: bool = False, suspended: bool = False) -> tu
     if phase is Phase.ABSENT:
         return ("暂停计时", "浏览器不在前台；回到浏览器会继续累计")
     return ("未开始", "点开浏览器时会先问你这次看多久")
+
+
+def avail_text(machine, *, paused: bool = False, suspended: bool = False) -> str:
+    """“还有多少时间能观看”：休息中就是还要等多久，其余阶段直说现在就能看。"""
+    if paused or suspended:
+        return "可观看：恢复计时后即可继续"
+    phase = machine.phase
+    if phase is Phase.COUNTING:
+        return f"可观看：还能看 {mmss(machine.next_interrupt_in() or 0)}"
+    if phase is Phase.EXTEND:
+        return f"可观看：还能看 {mmss(machine.extra_left)}"
+    if phase is Phase.LOCKED:
+        return f"可观看：还需等待 {mmss(machine.lock_left)}"
+    if phase is Phase.INTERRUPT:
+        return "可观看：现在就可以（选“继续看 5 分钟”）"
+    if phase is Phase.AWAIT_PICK:
+        return "可观看：现在就可以（点开浏览器确认时长）"
+    if phase is Phase.ABSENT:
+        return "可观看：现在就可以（回到浏览器即继续）"
+    return "可观看：现在就可以（点开浏览器确认时长）"

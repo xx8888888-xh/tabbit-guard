@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from guard.app import GuardApp
 from guard.config import Config, load_config
 from guard.machine import GuardMachine, MachineConfig, Phase
-from guard.status_view import status_text
+from guard.status_view import avail_text, status_text
 from guard.store import Store
 
 
@@ -30,6 +30,7 @@ def test_counting_shows_time_until_forced_rest():
     big, detail = status_text(m)
     assert big == "距离强制休息 29:00"
     assert detail == "本轮已看 01:05"
+    assert avail_text(m) == "可观看：还能看 29:00"
 
 
 def test_extend_shows_extra_left_then_rest():
@@ -42,9 +43,20 @@ def test_extend_shows_extra_left_then_rest():
 def test_locked_states_show_countdown():
     mini = _machine(phase=Phase.LOCKED, lock_kind="mini", lock_left=18.0)
     assert status_text(mini)[0] == "冷静休息 00:18"
+    assert avail_text(mini) == "可观看：还需等待 00:18"
     full = _machine(phase=Phase.LOCKED, lock_kind="full", lock_left=540.0)
     assert status_text(full)[0] == "强制休息 09:00"
     assert "最小化" in status_text(full)[1]
+    assert avail_text(full) == "可观看：还需等待 09:00"
+
+
+def test_non_watching_states_say_you_can_watch_now():
+    await_pick = _machine(phase=Phase.AWAIT_PICK)
+    assert avail_text(await_pick) == "可观看：现在就可以（点开浏览器确认时长）"
+    assert avail_text(_machine(phase=Phase.ABSENT)).startswith("可观看：现在就可以")
+    assert avail_text(_machine(phase=Phase.INTERRUPT)).startswith("可观看：现在就可以")
+    assert avail_text(_machine(phase=Phase.IDLE)).startswith("可观看：现在就可以")
+    assert avail_text(_machine(phase=Phase.COUNTING), paused=True) == "可观看：恢复计时后即可继续"
 
 
 def test_non_watching_states_show_state():

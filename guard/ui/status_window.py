@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import tkinter as tk
 
-from ..status_view import status_text
+from ..status_view import avail_text, status_text
 from ..store import human_duration
 from . import theme as T
 
@@ -20,8 +20,9 @@ CORAL = "#%02X%02X%02X" % T.CORAL
 FONT = ("Microsoft YaHei UI", 10)
 FONT_BIG = ("Microsoft YaHei UI", 17, "bold")
 FONT_S = ("Microsoft YaHei UI", 9)
+FONT_AVAIL = ("Microsoft YaHei UI", 10, "bold")
 
-W, H = 360, 172
+W, H = 360, 198
 
 
 class StatusWindow:
@@ -45,8 +46,11 @@ class StatusWindow:
         self.lbl_detail = tk.Label(card, text="", bg=CARD, fg=MUTED, font=FONT,
                                    anchor="w", justify="left", wraplength=W - 52)
         self.lbl_detail.pack(anchor="w", padx=14)
+        self.lbl_avail = tk.Label(card, text="", bg=CARD, fg=INK, font=FONT_AVAIL,
+                                  anchor="w", justify="left", wraplength=W - 52)
+        self.lbl_avail.pack(anchor="w", padx=14, pady=(6, 0))
         self.lbl_footer = tk.Label(card, text="", bg=CARD, fg=MUTED, font=FONT_S, anchor="w")
-        self.lbl_footer.pack(anchor="w", padx=14, pady=(8, 0))
+        self.lbl_footer.pack(anchor="w", padx=14, pady=(6, 0))
         self.win.withdraw()
 
     # ---- 显隐
@@ -113,6 +117,11 @@ class StatusWindow:
                                       suspended=bool(getattr(self.app, "suspended", False)))
             self.lbl_big.configure(text=big)
             self.lbl_detail.configure(text=detail)
+            avail = avail_text(self.app.machine,
+                               paused=bool(getattr(self.app, "paused", False)),
+                               suspended=bool(getattr(self.app, "suspended", False)))
+            self.lbl_avail.configure(text=avail,
+                                     fg=CORAL if "还需等待" in avail else INK)
             watched = 0.0
             try:
                 watched = float(self.app.status()["today"]["watched_sec"])
