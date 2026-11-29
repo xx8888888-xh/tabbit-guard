@@ -205,14 +205,14 @@ def test_confirm_to_view_stops_suppression(env):
     assert end and end[-1].get("phase") == Phase.EXTEND.value
 
 
-def test_study_keeps_suppressing_until_lock_end(env):
+def test_study_keeps_suppressing_until_user_confirms_next_round(env):
     app, wins, tmp = env
     app.machine.fire_interrupt(1.0)
     app._start_suppression()
     _scan(app)
     assert wins.state[BROWSER] is True
 
-    # “我去学习”：进入 5 分钟禁看，锁定期间仍按住浏览器
+    # “我去学习”：进入 10 分钟禁看，锁定期间仍按住浏览器
     app.machine.resolve_study()
     assert app.machine.phase is Phase.LOCKED
     app._sync_suppression()
@@ -222,10 +222,19 @@ def test_study_keeps_suppressing_until_lock_end(env):
     assert wins.state[BROWSER] is True
     assert wins.calls == [BROWSER, BROWSER]
 
-    # 禁看结束 → 解除压制
+    # 10 分钟休息结束 → 浏览器继续保持最小化，压制也不解除
     app.machine.lock_left = 0.05
     app.machine.tick(0.2, present=True)
-    assert app.machine.phase is Phase.COUNTING
+    assert app.machine.phase is Phase.AWAIT_PICK
+    app._sync_suppression()
+    assert app._suppress_on is True
+    wins.restore()
+    _scan(app)
+    assert wins.state[BROWSER] is True           # 又点开 → 又压回去
+    assert not _of(tmp, "browser_suppress_end")
+
+    # 用户点开后被问“这次看多久”，确认 30 分钟 → 才真正放行
+    app.machine.set_watch_limit(1800)
     app._sync_suppression()
     assert app._suppress_on is False
     wins.restore()

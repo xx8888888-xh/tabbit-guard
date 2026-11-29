@@ -63,27 +63,30 @@ def test_six_minutes_never_reported_as_twenty():
     assert m.session_watched == pytest.approx(360, abs=1)
     assert m.window_watched() == pytest.approx(360, abs=1)
     assert m.interrupts == 0 and m.phase == Phase.COUNTING
-    # 走开 20 分钟（浏览器不在前台，不计时）再回来：6 分钟仍在 60 分钟窗口内，
-    # 但没有任何“补记”，打断倒计时仍是“还差 14 分钟”。
+    # 走开 20 分钟（浏览器不在前台，不计时）：会话结束 → 等用户重新选时长，不偷偷累计
     run_seconds(m, 1200, present=False)
     assert m.session_active is False
+    assert m.phase == Phase.AWAIT_PICK
     m.tick(m._now + 1, True)
-    assert m.window_watched() == pytest.approx(360, abs=1)
-    assert m.interrupts == 0
-    assert m.next_interrupt_in() == pytest.approx(840, abs=2)
+    assert m.session_watched == 0
+    assert m.next_interrupt_in() is None
+    # 用户确认 20 分钟 → 从 0 起算
+    m.set_watch_limit(1200)
+    assert m.next_interrupt_in() == pytest.approx(1200, abs=2)
 
 
 def test_two_hours_with_only_twenty_minutes_watching_does_not_interrupt():
-    """两小时里累计看了 20 分钟（拆成两段）→ 任意 60 分钟窗口都不超过 1200 秒。"""
+    """两小时里累计看了 20 分钟，但中途休息过一次：每轮按用户确认的预算单独算。"""
     m = make()
     m.tick(0.0, True)
     run_seconds(m, 600)
-    run_seconds(m, 3000, present=False)   # 第一段被滑出窗口
+    run_seconds(m, 3000, present=False)   # 会话结束
+    assert m.phase == Phase.AWAIT_PICK
     m.tick(m._now + 1, True)
+    m.set_watch_limit(1200)               # 重新确认 20 分钟
     run_seconds(m, 600)
     assert m.interrupts == 0
     assert m.phase == Phase.COUNTING
-    assert m.window_watched() <= 1200 + 1
 
 
 def test_short_absence_keeps_accumulating_in_same_window():
@@ -142,26 +145,25 @@ def test_extend_one_to_five_minutes(minutes):
     assert m.watched == 0.0
     assert m.extends == 1
     res = run_seconds(m, sec + 1)
-    assert "interrupt" in res.events
-    assert m.interrupts == 2
-    assert m.phase == Phase.INTERRUPT
+    assert "lock_begin" in res.events        # 看满 5 分钟 → 直接 10 分钟强制休息
+    assert m.phase == Phase.LOCKED and m.lock_kind == "full"
+    assert m.lock_left == pytest.approx(m.cfg.lock_sec, abs=2)
+    assert m.interrupts == 1                 # 不再进“打断页”
+    res2 = run_seconds(m, m.cfg.lock_sec + 2)
+    assert "lock_end" in res2.events
+    assert m.phase == Phase.AWAIT_PICK       # 休息结束仍压着，等用户重新选时长
 
 
-def test_cycle_budget_caps_at_five_minutes():
-    """每 20 分钟最多续 5 分钟：先续 3 分钟，再想续 3 分钟只能给 2 分钟，用完即 EXHAUSTED。"""
+def test_extend_caps_at_five_minutes():
+    """单次“继续看”最多 5 分钟：用完直接进强制休息，没有第二次延长机会。"""
     m = make()
     m.tick(0, True)
     run_seconds(m, 1202)
-    assert m.resolve_extend(3) == pytest.approx(180)
-    assert m.cycle_used == pytest.approx(180)
-    # 3 分钟到点，再次打断（非自然打断不清账本，但续期额度已经只剩 120 秒）
-    run_seconds(m, 181)
-    assert m.state_code() == "EXHAUSTED" or m.remaining_cycle_allowance() == pytest.approx(120)
-    assert m.resolve_extend(3) == pytest.approx(120)
-    run_seconds(m, 121)
+    assert m.resolve_extend(20) == pytest.approx(300)
     assert m.remaining_cycle_allowance() == pytest.approx(0)
-    assert m.resolve_extend(1) == 0
-    assert m.state_code() == "EXHAUSTED"
+    res = run_seconds(m, 301)
+    assert "lock_begin" in res.events
+    assert m.phase == Phase.LOCKED
 
 
 def test_extend_clock_only_runs_while_watching():
@@ -203,11 +205,13 @@ def test_study_locks_browser_for_five_minutes():
     assert m.phase == Phase.LOCKED
     res = run_seconds(m, 2)
     assert "lock_end" in res.events
-    assert m.phase == Phase.COUNTING
-    # 解锁后重新计时，且从 0 起算
+    assert m.phase == Phase.AWAIT_PICK       # 休息结束：浏览器保持最小化，等重新选时长
+    assert m.watched == 0.0
+    assert m.interrupts == 1
+    # 用户重新确认时长后才继续计时
+    m.set_watch_limit(1200)
     res = run_seconds(m, 10)
     assert res.watched_delta == pytest.approx(10, abs=1)
-    assert m.interrupts == 1
 
 
 def test_lock_survives_browser_shutdown_and_reopen():
@@ -236,13 +240,14 @@ def test_renew_from_lock_respects_budget_and_counts():
     assert m.phase == Phase.EXTEND
     assert m.cycle_used == pytest.approx(120)
     assert m.renewals == 1
-    # 延长用完 → 再次打断；剩余额度 180 秒，只能再续 3 分钟
-    run_seconds(m, 121)
-    assert m.state_code() == "BREAK"
-    assert m.resolve_extend(5) == pytest.approx(180)
-    run_seconds(m, 181)
-    assert m.resolve_extend(1) == 0
-    assert m.state_code() == "EXHAUSTED"
+    # 续的 2 分钟用完 → 直接进强制休息（不再有第二轮“继续看”）
+    res = run_seconds(m, 121)
+    assert "lock_begin" in res.events
+    assert m.phase == Phase.LOCKED
+    run_seconds(m, m.cfg.lock_sec + 2)
+    assert m.phase == Phase.AWAIT_PICK
+    m.set_watch_limit(1200)                  # 新一轮额度重置
+    assert m.remaining_cycle_allowance() == pytest.approx(300)
 
 
 def test_renew_rejected_when_not_locked():
@@ -274,7 +279,7 @@ def test_long_absence_ends_session():
     assert "session_end" in res.events
     assert m.session_active is False
     assert m.watched == 0.0
-    assert m.phase == Phase.IDLE
+    assert m.phase == Phase.AWAIT_PICK        # 下次打开浏览器要先选时长
 
 
 def test_crash_restart_within_grace_is_same_session():
@@ -317,7 +322,8 @@ def test_grace_comes_from_config():
     sec = m.resolve_extend(cfg.grace_min, scale=cfg.time_scale)
     assert sec == pytest.approx(5 * 60 * 0.02)
     res = run_seconds(m, sec)
-    assert "interrupt" in res.events
+    assert "lock_begin" in res.events        # 延长用完 → 直接强制休息
+    assert m.phase == Phase.LOCKED
 
 
 def test_config_window_and_lock_come_from_settings():
@@ -415,8 +421,8 @@ def test_mini_rest_blocks_extend_then_allows_after_30s():
     assert m.phase == Phase.EXTEND and m.extra_left == pytest.approx(300.0)
 
 
-def test_cycle_allowance_exhausted_hides_continue():
-    """本周期已经续过一次 → 再次强制休息后没有“继续看”额度。"""
+def test_continue_after_mini_rest_leads_to_full_lock():
+    """半分钟休息 → 继续看 5 分钟 → 直接 10 分钟强制休息（不给第二次继续看）。"""
     m = GuardMachine(
         MachineConfig(interval_sec=60.0, absent_end_sec=90.0, window_sec=3600.0,
                       lock_sec=300.0, mini_lock_sec=1.0, cycle_cap_sec=300.0))
@@ -432,11 +438,15 @@ def test_cycle_allowance_exhausted_hides_continue():
     for _ in range(320):                        # 5 分钟延长逐秒走完
         t += 1.0
         m.tick(t, True)
-        if m.phase == Phase.INTERRUPT:
+        if m.phase == Phase.LOCKED:
             break
-    assert m.phase == Phase.INTERRUPT           # 5 分钟看完再次打断
-    m.start_mini_lock()
-    t += 2.0
-    assert "mini_rest_end" in m.tick(t, True).events
-    assert m.remaining_cycle_allowance() == 0.0
-    assert m.resolve_extend(5) == 0.0
+    assert m.phase == Phase.LOCKED and m.lock_kind == "full"
+    assert m.lock_left > 0
+    for _ in range(310):                        # 强制休息逐秒走完
+        t += 1.0
+        m.tick(t, True)
+        if m.phase == Phase.AWAIT_PICK:
+            break
+    assert m.phase == Phase.AWAIT_PICK          # 结束也不放行，等用户重新选时长
+    m.set_watch_limit(600.0)                    # 用户确认 10 分钟 → 才开始下一轮
+    assert m.phase == Phase.COUNTING

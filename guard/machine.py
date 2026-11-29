@@ -37,6 +37,7 @@ class Phase(str, Enum):
     INTERRUPT = "interrupt"
     EXTEND = "extend"
     LOCKED = "locked"
+    AWAIT_PICK = "await_pick"   # 休息结束：浏览器压住不动，点开就问“这次看多久”
 
 
 @dataclass
@@ -62,7 +63,7 @@ class MachineConfig:
             window_sec=getattr(cfg, "window_sec", 3600.0 * scale),
             absent_end_sec=float(cfg.absent_end_sec),
             lock_sec=getattr(cfg, "lock_sec", 300.0 * scale),
-            mini_lock_sec=getattr(cfg, "mini_rest_sec", 30.0 * scale),
+            mini_lock_sec=float(getattr(cfg, "mini_rest_sec", 30.0)) * scale,
             cycle_cap_sec=getattr(cfg, "cycle_extend_sec", 300.0 * scale),
         )
 
@@ -150,7 +151,7 @@ class GuardMachine:
                     # 锁定期/延长/打断界面不因浏览器消失而提前结束：
                     # 锁定期按真实时间倒数，打断界面上的选择仍然有效。
                     if self.phase in (Phase.COUNTING, Phase.ABSENT):
-                        self.phase = Phase.IDLE
+                        self.phase = Phase.AWAIT_PICK
 
         # 2) 禁看期：按真实时间倒数，与浏览器是否在前台无关
         if self.phase == Phase.LOCKED:
@@ -164,7 +165,8 @@ class GuardMachine:
                     self.phase = Phase.INTERRUPT
                     res.events.append("mini_rest_end")
                 else:
-                    self.phase = Phase.COUNTING if self.session_active else Phase.IDLE
+                    # 10 分钟强制休息结束：浏览器继续保持最小化，等用户点开时再问时长
+                    self.phase = Phase.AWAIT_PICK
                     res.events.append("lock_end")
             return res
 
@@ -184,8 +186,12 @@ class GuardMachine:
             if self.phase == Phase.EXTEND:
                 self.extra_left -= dt
                 if self.extra_left <= 0.0:
+                    # “继续看 5 分钟”用完 → 直接进 10 分钟强制休息（不再给选择/半分钟缓冲）
                     self.extra_left = 0.0
-                    self.fire_interrupt(now, res, natural=False)
+                    self.lock_left = self.cfg.lock_sec
+                    self.lock_kind = "full"
+                    self.phase = Phase.LOCKED
+                    res.events.append("lock_begin")
 
         # 4) 滑动窗口到点打断（窗口内累计 >20 分钟）
         if self.phase == Phase.COUNTING and self._window_sum(now) > self.cfg.interval_sec:
@@ -252,19 +258,32 @@ class GuardMachine:
         self.phase = Phase.LOCKED
         return self.lock_left
 
-    def set_watch_limit(self, seconds: float) -> float:
+    def set_watch_limit(self, seconds: float, *, scale: float = 1.0) -> float:
         """本次监测的观看预算（入口选择 30 分钟 / 1 小时 / 自定义）。
 
         重新选时长 = 新的一轮预算：清空已看账本，从现在重新累计。
+        `scale` 只给验收用的时间压缩（默认 1.0 = 真实秒）。
         """
         secs = max(300.0, min(float(seconds), 720.0 * 60.0))
+        secs *= max(0.001, float(scale))
         self.cfg.interval_sec = secs
         self.cfg.window_sec = max(float(self.cfg.window_sec), secs)
         self.watch_log = []
         self.watched = 0.0
         self.cycle_used = 0.0
         self.extra_left = 0.0
+        self.begin_watch()
         return secs
+
+    def begin_watch(self) -> None:
+        """用户确认时长 → 进入本轮的观看计数（浏览器随之允许打开/还原）。"""
+        self.phase = Phase.COUNTING
+        self.session_active = True
+        self.absent_sec = 0.0
+        self.session_watched = 0.0
+        self.watched = 0.0
+        self.lock_left = 0.0
+        self.lock_kind = ""
 
     def renew_from_lock(self, minutes: float, scale: float = 1.0) -> float:
         """锁定期内续期：最多续到本周期 5 分钟额度用完。返回授予秒数（0 = 额度已用完）。"""

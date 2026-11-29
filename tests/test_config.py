@@ -25,15 +25,15 @@ def test_defaults():
     assert c.count_when_minimized is False
 
 
-def test_production_defaults_are_30_and_5():
-    """守门：生产默认必须是 30 分钟打断 / 5 分钟禁看 / 30 秒强制休息，time_scale=1.0（真实时间）。
+def test_production_defaults_are_30_and_10():
+    """守门：生产默认必须是 30 分钟打断 / 10 分钟禁看 / 30 秒强制休息，time_scale=1.0（真实时间）。
 
     验收场景 L 只通过各实例自己的 config.json 注入 time_scale 压缩时间，
-    这里断言“默认值没被顺手改小”，也别把 30/5 换成更短的时长。
+    这里断言“默认值没被顺手改小”，也别把 30/10 换成更短的时长。
     """
     c = Config()
     assert c.interval_min == 30.0
-    assert c.lock_min == 5.0
+    assert c.lock_min == 10.0
     assert c.mini_rest_sec == 30.0
     assert c.grace_min == 5.0
     assert c.time_scale == 1.0

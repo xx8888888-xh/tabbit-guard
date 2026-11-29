@@ -84,6 +84,11 @@ class GuardApp:
         self._suppress_job = None
         self._suppress_at = 0.0
         self._suppress_count = 0
+        # 休息结束后“这次看多久”的选择窗（同一时刻只允许一个；取消后 2.5s 内不重复弹）
+        self._pick_win = None
+        self._pick_next_at = 0.0
+        # 每次启动自动询问时长的时刻（>0 表示这次启动还没问过；入口已选好时长为 0）
+        self._pick_boot_at = 0.0
         self._suppress_try_at: dict[int, float] = {}
         self._suppress_log_at: dict[int, float] = {}
         # 这一轮被最小化过的浏览器窗口：禁看期结束时按这个名单还原。
@@ -140,14 +145,16 @@ class GuardApp:
     # ------------------------------------------------------------- 生命周期
     def _restore(self) -> None:
         snap = self.store.load_state()
-        if not snap:
-            return
-        gap = clock.wall_now() - float(snap.get("saved_epoch", 0))
-        if gap <= max(5, self.cfg.absent_end_sec) and snap.get("session_active"):
-            self.machine.restore(snap.get("machine", {}))
-            # 避免把“上次已打断但没选择”的界面恢复出来
-            if self.machine.phase == Phase.INTERRUPT:
-                self.machine.phase = Phase.COUNTING
+        if snap:
+            gap = clock.wall_now() - float(snap.get("saved_epoch", 0))
+            if gap <= max(5, self.cfg.absent_end_sec) and snap.get("session_active"):
+                self.machine.restore(snap.get("machine", {}))
+                # 避免把“上次已打断但没选择”的界面恢复出来
+                if self.machine.phase == Phase.INTERRUPT:
+                    self.machine.phase = Phase.COUNTING
+        if self.machine.phase == Phase.IDLE:
+            # 本次启动还没选过时长：先压着，浏览器一动就问“这次看多久”
+            self.machine.phase = Phase.AWAIT_PICK
 
     def start(self, with_panel: bool = True, *, keep_cooldown: bool = False) -> None:
         self.server = ControlServer(self._handle_command, self.store.dir)
@@ -170,6 +177,10 @@ class GuardApp:
         # 必须保留，否则“再点一次浏览器”就等于绕过冷却。
         self._sync_quit_marker(keep=keep_cooldown)
         self._save_state()
+        if self.machine.phase == Phase.AWAIT_PICK:
+            # 规则 1：每次启动都自动询问“这次看多久”。留 4 秒宽限，让入口那边
+            # 已经选好的时长（set_watch_limit）先到达，避免同一轮弹两个选择窗。
+            self._pick_boot_at = time.monotonic() + 4.0
         try:
             from .ui.tray import Tray
             self.tray = Tray(self)
@@ -209,12 +220,14 @@ class GuardApp:
             return {"ok": True, **info}
         if name == "set_watch_limit":            # 入口选了观看时长（30 分钟 / 1 小时 / 自定义）→ 本轮预算，从 0 重新累计
             try:
-                secs = self.machine.set_watch_limit(float(cmd.get("minutes") or 0.0) * 60.0)
+                secs = self.machine.set_watch_limit(float(cmd.get("minutes") or 0.0) * 60.0,
+                                                    scale=self.cfg.time_scale)
             except (TypeError, ValueError) as exc:
                 return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
             # 面板/托盘文案读的是 cfg，这里同步一份，避免显示“30 分钟”却按 60 分钟计时
             self.cfg.interval_min = secs / 60.0
             self.cfg.window_min = max(float(self.cfg.window_min), secs / 60.0)
+            self._pick_boot_at = 0.0      # 入口已经问过时长了：启动时不再重复弹选择窗
             self.store.log("watch_limit", seconds=round(secs, 1),
                            minutes=round(secs / 60.0, 1), source="gate")
             self._sync_tray_title(None)
@@ -430,6 +443,8 @@ class GuardApp:
                     self._end_mini_rest()
                 elif evt == "lock_end":
                     self._finish_lock_period()
+                elif evt == "lock_begin":
+                    self._enter_full_lock()
                 elif evt == "session_resume":
                     self.store.log("session_resume")
 
@@ -475,6 +490,13 @@ class GuardApp:
 
             # 提醒/锁定在屏时把浏览器按住；阶段一离开（确认可看/解锁/退出）立即停手
             self._sync_suppression()
+
+            # 休息结束（await_pick）：浏览器一被点开就压回去，并问“这次看多久”
+            if self.machine.phase == Phase.AWAIT_PICK:
+                boot = self._pick_boot_at > 0.0 and now >= self._pick_boot_at
+                if boot:
+                    self._pick_boot_at = 0.0
+                self._maybe_ask_minutes(now, presence, boot=boot)
 
             # 提前 45s 预热（真机：到点前 45s 拉起 WebView2，正常 1–3s 完成；机器繁忙时也能赶在
             # 打断前就绪，避免到点时主线程被冷启动卡住）。不在计时/无 Tabbit 时预热，收起即销毁。
@@ -862,7 +884,7 @@ class GuardApp:
         """只在“提醒在屏/锁定禁看”这段时间压制；确认可看或解锁后立刻失效。"""
         return (not self._quitting
                 and not self.suspended
-                and self.machine.phase in (Phase.INTERRUPT, Phase.LOCKED))
+                and self.machine.phase in (Phase.INTERRUPT, Phase.LOCKED, Phase.AWAIT_PICK))
 
     def _start_suppression(self) -> None:
         """提醒层/锁定层出现：立即开一轮，并按 200ms 节奏持续按住浏览器。"""
@@ -970,8 +992,8 @@ class GuardApp:
         """扫一遍：只要是未最小化的浏览器窗口，就压回任务栏（绝不关窗口/杀进程）。"""
         from . import winutil
 
-        if self.machine.phase not in (Phase.INTERRUPT, Phase.LOCKED):
-            # 阶段已离开（禁看结束/选了延长）：残留的扫描一次都不许再最小化
+        if self.machine.phase not in (Phase.INTERRUPT, Phase.LOCKED, Phase.AWAIT_PICK):
+            # 阶段已离开（禁看结束/选了延长/用户已确认时长）：残留的扫描一次都不许再最小化
             return
         now = time.monotonic()
         if now - self._suppress_at < SUPPRESS_SCAN_MS / 1000.0:
@@ -992,6 +1014,10 @@ class GuardApp:
                 self._suppress_count += 1
                 if hwnd not in self._suppressed_hwnds:
                     self._suppressed_hwnds.append(hwnd)
+                if self.machine.phase == Phase.AWAIT_PICK:
+                    # 用户刚把浏览器点开、又被这一扫压回去：立刻问“这次看多久”。
+                    # 不能等下一次 presence 轮询——那时窗口已经最小化，前台判据就没了。
+                    self._maybe_ask_minutes(now, self._last_status, opened=True)
             # 同一窗口 2 秒内只记一条：连续压制不长出事件风暴
             if now - self._suppress_log_at.get(hwnd, 0.0) < SUPPRESS_EVENT_GAP:
                 continue
@@ -1041,21 +1067,94 @@ class GuardApp:
         self._interrupt_shown_at = None
         self.show_interrupt()
 
+    def _enter_full_lock(self) -> None:
+        """“继续看 5 分钟”用完：不再给选择，直接进 10 分钟强制休息。"""
+        self.store.log("lock_begin", reason="extend_end",
+                       seconds=round(max(0.0, self.machine.lock_left), 1))
+        self._minimize_browser("extend_end")
+        self.close_overlay(restore_focus=False, wait=True)
+        self._lock_last_shown = 0.0
+        self.show_lock()
+
+    def _maybe_ask_minutes(self, now: float, presence, *, boot: bool = False,
+                           opened: bool = False) -> None:
+        """休息结束后：浏览器一被点开/回到前台，就再次压回任务栏并问“这次看多久”。
+
+        `boot=True` 只用于“每次启动自动询问”：此时浏览器可能根本没开，也要问。
+        `opened=True` 表示压制扫描刚刚抓到“用户点开了浏览器”，不再依赖 presence 前台判据。
+        """
+        if self._pick_win is not None or now < self._pick_next_at:
+            return
+        if self.paused or self.suspended or self.gate_open or self._overlay_building:
+            return
+        if not (boot or opened or getattr(presence, "foreground", False)
+                or getattr(presence, "counts", False)):
+            return
+        self._minimize_browser("await_pick")
+        self.store.log("await_pick_ask", phase=self.machine.phase.value, boot=bool(boot))
+        self._ask_watch_minutes()
+
+    def _ask_watch_minutes(self) -> None:
+        """在守门员自己的进程里弹“这次准备看多久？”，确认后才放行浏览器。"""
+        if self._pick_win is not None:
+            return
+        try:
+            from .gate_ui import PickWindow
+
+            top = tk.Toplevel(self.root)
+            self._pick_win = PickWindow(top, on_done=self._on_pick_done)
+            self.store.log("pick_shown", phase=self.machine.phase.value)
+        except Exception:
+            self._pick_win = None
+            self.store.log("pick_failed", detail=traceback.format_exc(limit=1)[-240:])
+
+    def _on_pick_done(self, result) -> None:
+        self._pick_win = None
+        result = result or {}
+        if result.get("result") != "ok":
+            self.store.log("pick_cancel", phase=self.machine.phase.value,
+                           reason=result.get("reason") or "cancel")
+            self._pick_next_at = time.monotonic() + 2.5
+            return
+        try:
+            minutes = int(result.get("minutes") or 0)
+            secs = self.machine.set_watch_limit(minutes * 60.0, scale=self.cfg.time_scale)
+        except Exception:
+            self.store.log("pick_bad", detail=traceback.format_exc(limit=1)[-200:])
+            self._pick_next_at = time.monotonic() + 2.5
+            return
+        self.cfg.interval_min = secs / 60.0
+        self.cfg.window_min = max(float(self.cfg.window_min), secs / 60.0)
+        self.store.log("watch_limit", minutes=minutes, seconds=round(secs, 1), source="guard_pick")
+        self._pick_boot_at = 0.0
+        # 把这一轮压下去的所有浏览器窗口都还回来（浏览器可能有多个顶层窗口，
+        # 只还原检测器给的主窗口会留下“还扣在任务栏”的次要窗口）。
+        targets = list(self._suppressed_hwnds)
+        self._sync_suppression()
+        if targets:
+            self._restore_suppressed(targets, "pick_ok")
+        else:
+            self._restore_browser("pick_ok")
+        self._sync_suppression()
+        self._sync_tray_title(None)
+        self._notify(f"这次可以看 {minutes} 分钟", "到点先强制休息 30 秒")
+
     def _finish_lock_period(self) -> None:
-        """禁看期结束：停压制、收层、把浏览器还原（倒计时页早被关掉也要还原）。"""
+        """10 分钟强制休息结束：浏览器**继续保持最小化**，等用户点开时再问时长。"""
         self._lock_shown_left = None
         self._lock_reentry_at = 0.0
         self._lock_reentry_count = 0
         self._sync_tray_title(None)
         # 禁看期结束也是“提醒该露脸”的时机：把全屏时欠下的那条补发出去
         self._flush_pending_reminder("lock_end")
-        targets = list(self._suppressed_hwnds)
-        # 先停压制再还窗口：顺序反过来，同一 tick 里尚未退出的扫描会把它又按回任务栏
-        self._sync_suppression()
         if self.overlay is not None and self._overlay_kind == "lock":
             self.close_overlay(restore_focus=False)
-        restored = self._restore_suppressed(targets, "lock_end")
-        self.store.log("lock_end", phase=self.machine.phase.value, restored=restored)
+        # 不还原浏览器：阶段进入 await_pick，压制继续生效；用户点开时再弹时长选择
+        self._pick_next_at = 0.0
+        self._pick_boot_at = 0.0
+        self._sync_suppression()
+        self.store.log("lock_end", phase=self.machine.phase.value, restored=0, kept_minimized=True)
+        self._notify("休息结束", "浏览器仍然收着；点开它的时候，会先问你这次看多久")
 
     def _overlay_fallback(self, reason: str) -> None:
         """界面降级（WebView2 起不来/页面不认账）→ 事件 + guard.log 都要留原因。"""
@@ -1363,9 +1462,9 @@ class GuardApp:
     def _minimize_browser(self, reason: str) -> bool:
         from . import winutil
 
-        if self.machine.phase not in (Phase.INTERRUPT, Phase.LOCKED):
-            # 压制只属于“提醒在屏 / 禁看期”。阶段已经放行后再有调用（迟到的事件、
-            # 定时器残留）一次都不许执行，否则用户一开浏览器就被按回任务栏。
+        if self.machine.phase not in (Phase.INTERRUPT, Phase.LOCKED, Phase.AWAIT_PICK):
+            # 压制只属于“提醒在屏 / 禁看期 / 休息结束等确认”。阶段已经放行后再有调用
+            # （迟到的事件、定时器残留）一次都不许执行，否则用户一开浏览器就被按回任务栏。
             self.store.log("browser_minimize_skipped", hwnd=0, reason=reason, why="phase_released")
             return False
         hw = self._browser_hwnd()

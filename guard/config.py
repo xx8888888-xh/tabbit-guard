@@ -35,7 +35,7 @@ class Config:
     # 节奏
     interval_min: float = 30.0           # 滑动 60 分钟窗口内累计达到 30 分钟即打断
     window_min: float = 60.0             # 滑动窗口长度（分钟）
-    lock_min: float = 5.0                # 「我去学习」后的强制禁看时长
+    lock_min: float = 10.0               # 强制禁看时长（“继续看 5 分钟”用完后）
     mini_rest_sec: float = 30.0          # 看完立刻强制休息的时长（期间不能续期/继续看）
     cycle_extend_min: float = 5.0        # 每个周期最多可续的总时长（= 继续看 5 分钟）
     grace_min: float = 5.0               # 单次延长上限（与 cycle_extend_min 共同生效）

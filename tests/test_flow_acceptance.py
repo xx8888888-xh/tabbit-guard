@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -109,11 +110,18 @@ def test_study_minimizes_browser_and_blocks_for_ten_minutes(tmp_path, no_windows
         assert m.phase == Phase.LOCKED
     assert m.session_watched == pytest.approx(1201, abs=1)
 
-    # 599 秒后仍在锁定期；到第 600 秒自动解锁，重新从 0 计时
+    # 599 秒后仍在锁定期；到第 600 秒自动结束休息 —— 但不会再自动放行
     res = m.tick(1801.0, True, blocked=True)
     assert "lock_end" in res.events
-    assert m.phase == Phase.COUNTING
+    assert m.phase == Phase.AWAIT_PICK
+    # 休息结束、还没确认时长：浏览器继续保持最小化，一秒也不累计
     res = m.tick(1802.0, True)
+    assert res.watched_delta == 0.0
+
+    # 用户点开浏览器、确认“这次看多久”之后，才重新从 0 计时
+    m.set_watch_limit(1800)
+    assert m.phase == Phase.COUNTING
+    res = m.tick(1803.0, True)
     assert res.watched_delta == pytest.approx(1.0, abs=0.2)
 
 
@@ -206,16 +214,28 @@ def test_extend_caps_at_five_minutes_per_cycle(tmp_path, no_windows):
     assert extends[0]["cycle_used"] == pytest.approx(300)
     assert "at" in extends[0]
 
-    # 5 分钟延长用完 → 再次打断；本周期额度已 0，没有第二次
-    _run(m, 301)
-    assert m.phase == Phase.INTERRUPT
-    app.overlay = _Overlay()
-    app.do_extend(5)
-    assert m.phase == Phase.INTERRUPT
+    # 5 分钟延长用完 → 直接进入 10 分钟强制休息（不再给“再续 5 分钟”）
+    t = m._now
+    got = None
+    for _ in range(300):
+        t += 1.0
+        got = m.tick(t, True)
+    assert "lock_begin" in got.events
+    assert m.phase == Phase.LOCKED
+    assert m.lock_kind == "full"
+    assert m.lock_left == pytest.approx(600, abs=0.5)
     assert m.cycle_used == pytest.approx(300)
-    denied = [e for e in _events(tmp_path) if e.get("type") == "extend_denied"]
-    assert len(denied) == 1
-    assert m.state_code() == "EXHAUSTED"
+
+    # 强制休息中的续期请求一律拒绝（旧页面/连点都不能缩短这 10 分钟）
+    app.overlay = _Overlay()
+    app._overlay_kind = "lock"
+    app.on_overlay_action("extend:5")
+    assert m.phase == Phase.LOCKED and m.lock_left > 590
+    blocked = [e for e in _events(tmp_path) if e.get("type") == "renew_blocked"]
+    assert len(blocked) == 1
+    assert blocked[0]["reason"] == "locked_forced"
+    assert not [e for e in _events(tmp_path) if e.get("type") == "extend_denied"]
+    assert m.state_code() == "LOCK"
 
 
 def test_lock_spec_has_no_extension_entry(tmp_path):
@@ -396,8 +416,8 @@ def test_minimize_browser_skips_when_already_minimized(tmp_path, no_windows, mon
                for e in _events(tmp_path))
 
 
-def test_lock_end_restores_browser_even_when_lock_page_was_closed(tmp_path, no_windows):
-    """禁看期结束：倒计时页早被 Esc/叉收起，也要把最小化的浏览器还原并拉回前台。"""
+def test_lock_end_keeps_browser_minimized(tmp_path, no_windows):
+    """10 分钟强制休息结束：浏览器**继续保持最小化**，等用户点开时再问时长。"""
     app = _app(tmp_path)
     app._prev_foreground = 555
     m = app.machine
@@ -409,15 +429,17 @@ def test_lock_end_restores_browser_even_when_lock_page_was_closed(tmp_path, no_w
     app._overlay_kind = ""
 
     _run(m, 600)                                      # 走完 10 分钟强制休息
-    assert m.phase != Phase.LOCKED
+    assert m.phase == Phase.AWAIT_PICK
     app._finish_lock_period()
 
-    assert no_windows["restore"] == [555]
-    assert no_windows["foreground"] == [555]
-    assert app._suppression_active() is False
-    assert app._suppressed_hwnds == []
+    # 不还原、不抢前台：浏览器就留在任务栏里
+    assert no_windows["restore"] == []
+    assert no_windows["foreground"] == []
+    # 压制仍然生效，用户点开它会被再次压回去并询问时长
+    assert app._suppression_active() is True
+    assert app._suppressed_hwnds == [555]
     end = [e for e in _events(tmp_path) if e.get("type") == "lock_end"]
-    assert end and end[-1]["restored"] == 1
+    assert end and end[-1]["restored"] == 0 and end[-1]["kept_minimized"] is True
 
 
 def test_no_minimize_after_lock_released(tmp_path, no_windows):
@@ -434,4 +456,78 @@ def test_no_minimize_after_lock_released(tmp_path, no_windows):
     assert no_windows["minimize"] == []
     assert any(e.get("type") == "browser_minimize_skipped" and e.get("why") == "phase_released"
                for e in _events(tmp_path))
+
+
+def test_await_pick_minimizes_and_asks_when_user_opens_browser(tmp_path, no_windows, monkeypatch):
+    """休息结束仍在 await_pick：用户点开浏览器 → 压回任务栏并问“这次看多久”。"""
+    from guard.detect import Presence
+
+    app = _app(tmp_path)
+    app._prev_foreground = 555
+    app.machine.phase = Phase.AWAIT_PICK
+    asked: list[int] = []
+    monkeypatch.setattr(app, "_ask_watch_minutes", lambda: asked.append(1))
+
+    # 浏览器不在前台：不打扰、不弹窗
+    app._maybe_ask_minutes(100.0, Presence(detected=True, has_window=True, foreground=False))
+    assert asked == [] and no_windows["minimize"] == []
+
+    app._maybe_ask_minutes(101.0, Presence(detected=True, has_window=True, foreground=True))
+    assert asked == [1]
+    assert no_windows["minimize"] == [555]          # 先压回任务栏，再问
+
+    # 已经在问：不叠第二个选择窗
+    app._pick_win = object()
+    app._maybe_ask_minutes(102.0, Presence(detected=True, has_window=True, foreground=True))
+    assert asked == [1]
+    app._pick_win = None
+
+    # 取消后 2.5 秒内不重复弹
+    app._pick_next_at = 250.0
+    app._maybe_ask_minutes(201.0, Presence(detected=True, has_window=True, foreground=True))
+    assert asked == [1]
+    app._maybe_ask_minutes(251.0, Presence(detected=True, has_window=True, foreground=True))
+    assert asked == [1, 1]
+
+    # 启动自动询问：浏览器没开也要问（规则 1）
+    app._pick_next_at = 0.0
+    app._maybe_ask_minutes(300.0, Presence(), boot=True)
+    assert asked == [1, 1, 1]
+
+    # 压制扫描抓到“用户刚点开浏览器”：不依赖 presence 前台判据也要问
+    app._maybe_ask_minutes(400.0, Presence(), opened=True)
+    assert asked == [1, 1, 1, 1]
+
+
+def test_pick_ok_starts_counting_and_restores_browser(tmp_path, no_windows):
+    app = _app(tmp_path)
+    app._prev_foreground = 555
+    app.machine.phase = Phase.AWAIT_PICK
+    app.machine.session_active = False
+
+    app._on_pick_done({"result": "ok", "minutes": 30})
+
+    m = app.machine
+    assert m.phase == Phase.COUNTING and m.session_active is True
+    assert m.cfg.interval_sec == pytest.approx(1800)
+    assert app.cfg.interval_min == pytest.approx(30)
+    assert no_windows["restore"] == [555] and no_windows["foreground"] == [555]
+    assert app._suppression_active() is False
+    assert app._pick_win is None
+    ev = [e for e in _events(tmp_path) if e.get("type") == "watch_limit"]
+    assert ev and ev[-1]["minutes"] == 30 and ev[-1]["source"] == "guard_pick"
+
+
+def test_pick_cancel_keeps_minimized_and_throttles(tmp_path, no_windows):
+    app = _app(tmp_path)
+    app._prev_foreground = 555
+    app.machine.phase = Phase.AWAIT_PICK
+
+    app._on_pick_done({"result": "cancel", "reason": "esc"})
+
+    assert app.machine.phase == Phase.AWAIT_PICK     # 没选时长：不放行
+    assert no_windows["restore"] == []
+    assert app._suppression_active() is True
+    assert app._pick_next_at > time.monotonic()
+    assert any(e.get("type") == "pick_cancel" for e in _events(tmp_path))
 

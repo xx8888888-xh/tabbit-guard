@@ -569,13 +569,15 @@ class PickWindow:
 
     PRESETS = (30, 60)
 
-    def __init__(self, root: tk.Tk, *, commands=None, note: str = "",
-                 presets=None) -> None:
+    def __init__(self, root: tk.Misc, *, commands=None, note: str = "",
+                 presets=None, on_done=None) -> None:
         self.root = root
         self.commands: "queue.Queue[dict]" = commands or queue.Queue()
         self.presets = tuple(presets or self.PRESETS)
         self.result: dict | None = None
         self.message = ""
+        self.on_done = on_done
+        self._done = False
         self._build(note)
         self.root.after(80, self._poll)
 
@@ -666,6 +668,13 @@ class PickWindow:
             self.root.destroy()
         except Exception:
             pass
+        if not self._done:
+            self._done = True
+            if self.on_done:
+                try:
+                    self.on_done(dict(self.result or {"result": "cancel", "reason": "destroyed"}))
+                except Exception:
+                    pass
 
     def _poll(self) -> None:
         try:

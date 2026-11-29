@@ -140,7 +140,7 @@ def test_focus_debounce_defaults():
     assert cfg.focus_debounce_sec == 1.0
     assert cfg.idle_max_sec == 90.0
     assert cfg.media_exempt is True
-    assert cfg.window_min == 60.0 and cfg.lock_min == 5.0 and cfg.cycle_extend_min == 5.0
+    assert cfg.window_min == 60.0 and cfg.lock_min == 10.0 and cfg.cycle_extend_min == 5.0
     assert cfg.dev_exit is True
 
 
