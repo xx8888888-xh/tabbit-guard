@@ -318,6 +318,7 @@ class SettingsWindow:
     """设置窗：基础节奏、计时口径、主题与界面背景。
 
     保存时把改动合并进 config.json，并（若守门员在跑）发 reload_config 立即生效。
+    可由入口选择窗右上角、托盘菜单打开；主窗口被隐藏（托盘驻留）时也能独立显示。
     """
 
     def __init__(self, master, *, config_path=None, data_dir=None, on_close=None) -> None:
@@ -342,11 +343,21 @@ class SettingsWindow:
         self._build()
         self.win.update_idletasks()
         w, h = 620, max(520, self.win.winfo_reqheight())
-        x = master.winfo_rootx() + max(0, (master.winfo_width() - w) // 2)
-        y = master.winfo_rooty() + max(0, (master.winfo_height() - h) // 3)
+        try:
+            viewable = bool(master.winfo_viewable())
+        except tk.TclError:
+            viewable = False
+        if viewable:
+            x = master.winfo_rootx() + max(0, (master.winfo_width() - w) // 2)
+            y = master.winfo_rooty() + max(0, (master.winfo_height() - h) // 3)
+        else:
+            # 守门员以 --hidden 驻留时 root 是隐藏的：居中到屏幕，别挤在左上角
+            x = max(0, (self.win.winfo_screenwidth() - w) // 2)
+            y = max(0, (self.win.winfo_screenheight() - h) // 3)
         self.win.geometry(f"{w}x{h}+{x}+{y}")
         try:
-            self.win.transient(master)
+            if viewable:
+                self.win.transient(master)
             self.win.grab_set()
             self.win.focus_force()
         except tk.TclError:
@@ -382,8 +393,8 @@ class SettingsWindow:
         self.var_lock = tk.StringVar(value=f"{self.cfg.lock_min:g}")
         self.var_mini = tk.StringVar(value=f"{self.cfg.mini_rest_sec:g}")
         self.var_extend = tk.StringVar(value=f"{self.cfg.cycle_extend_min:g}")
-        self._num_row(body, "默认观看时长", self.var_interval, 5, 720)
-        self._num_row(body, "强制休息时长", self.var_lock, 1, 120)
+        self._num_row(body, "单次观看时长", self.var_interval, 5, 720)
+        self._num_row(body, "休息间隔（强制）", self.var_lock, 1, 120)
         self._num_row(body, "看完先强制休息", self.var_mini, 5, 300, "秒")
         self._num_row(body, "“继续看”额度", self.var_extend, 1, 60)
 
@@ -477,8 +488,8 @@ class SettingsWindow:
             return value
 
         try:
-            interval = _num(self.var_interval, 5, 720, "默认观看时长")
-            lock = _num(self.var_lock, 1, 120, "强制休息时长")
+            interval = _num(self.var_interval, 5, 720, "单次观看时长")
+            lock = _num(self.var_lock, 1, 120, "休息间隔")
             mini = _num(self.var_mini, 5, 300, "看完先强制休息")
             extend = _num(self.var_extend, 1, 60, "“继续看”额度")
             changes = {
@@ -562,6 +573,22 @@ def run_settings(*, config_path=None, data_dir=None) -> dict:
             pass
     return {"result": "saved" if state["saved"] else "cancel",
             "interval_min": getattr(win, "cfg", None).interval_min if win and state["saved"] else None}
+
+
+def pick_presets(interval_min: float = 30.0) -> tuple[int, ...]:
+    """选择窗的快捷时长：设置里的“单次观看时长”+ 固定 1 小时（去重，至少两项）。
+
+    这样在设置里改“单次观看时长”后，每次入口/休息结束的选择窗第一项就是它。
+    """
+    try:
+        base = int(round(float(interval_min)))
+    except (TypeError, ValueError):
+        base = 30
+    base = max(5, min(base, 720))
+    out = list(dict.fromkeys([base, 60]))
+    if len(out) < 2:
+        out.append(30 if base != 30 else 120)
+    return tuple(out[:2])
 
 
 class PickWindow:

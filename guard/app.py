@@ -89,6 +89,8 @@ class GuardApp:
         self._pick_next_at = 0.0
         # 每次启动自动询问时长的时刻（>0 表示这次启动还没问过；入口已选好时长为 0）
         self._pick_boot_at = 0.0
+        # 托盘/面板打开的设置窗（同一时刻只允许一个）
+        self._settings_win = None
         self._suppress_try_at: dict[int, float] = {}
         self._suppress_log_at: dict[int, float] = {}
         # 这一轮被最小化过的浏览器窗口：禁看期结束时按这个名单还原。
@@ -273,6 +275,8 @@ class GuardApp:
                     self.open_summary()
                 elif name == "choose_background":
                     self.choose_background()
+                elif name == "settings":
+                    self.open_settings()
                 elif name == "export_diagnostics":
                     self.export_diagnostics(cmd.get("dir"), days=int(cmd.get("days") or 7))
                 elif name == "interrupt":
@@ -1099,10 +1103,11 @@ class GuardApp:
         if self._pick_win is not None:
             return
         try:
-            from .gate_ui import PickWindow
+            from .gate_ui import PickWindow, pick_presets
 
             top = tk.Toplevel(self.root)
-            self._pick_win = PickWindow(top, on_done=self._on_pick_done)
+            self._pick_win = PickWindow(top, presets=pick_presets(self.cfg.interval_min),
+                                        on_done=self._on_pick_done)
             self.store.log("pick_shown", phase=self.machine.phase.value)
         except Exception:
             self._pick_win = None
@@ -1386,6 +1391,47 @@ class GuardApp:
             return
         self.store.log("restore_entry", target="none", phase=self.machine.phase.value)
         self._notify("现在没有在拦你", "没有进行中的禁止查看。")
+
+    def open_settings(self) -> None:
+        """托盘/面板入口：打开设置窗（单次观看时长 / 休息间隔 / 背景 / 主题）。
+
+        设置窗保存后会写 config.json 并叫醒守门员重载；这里再兜底同步一次，
+        保证面板文案和计时节奏立刻按新值走。窗口已在 → 只把它提到前面。
+        """
+        if self._settings_win is not None:
+            try:
+                self._settings_win.win.deiconify()
+                self._settings_win.win.lift()
+                self._settings_win.win.focus_force()
+                return
+            except Exception:
+                self._settings_win = None
+        try:
+            from .gate_ui import SettingsWindow
+
+            self._settings_win = SettingsWindow(
+                self.root, config_path=self.store.config_path, data_dir=self.store.dir,
+                on_close=self._on_settings_closed)
+            self.store.log("settings_open", source="guard")
+        except Exception:
+            self._settings_win = None
+            self.store.log("settings_failed", detail=traceback.format_exc(limit=1)[-240:])
+            self.log.exception("打开设置窗失败")
+
+    def _on_settings_closed(self, saved: bool) -> None:
+        self._settings_win = None
+        if not saved:
+            return
+        try:
+            from .config import load_config
+
+            self.apply_config(load_config(self.store.config_path))
+        except Exception:
+            self.log.exception("设置保存后重载配置失败")
+        self.store.log("settings_applied", interval_min=self.cfg.interval_min,
+                       lock_min=self.cfg.lock_min, mini_rest_sec=self.cfg.mini_rest_sec,
+                       background=bool(self.cfg.background_image), theme=self.cfg.theme)
+        self._sync_tray_title(None)
 
     def choose_background(self) -> None:
         """托盘/面板共用：系统文件对话框选图 → 复制进数据目录 → 写配置并立即套用。"""

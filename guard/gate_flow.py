@@ -370,9 +370,10 @@ def run_entry(data_dir: Path, *, test_mode: bool = False, degrade: bool = False)
     t0 = time.monotonic()
     result = {"result": "cancel", "reason": "destroyed"}
     try:
-        from .gate_ui import run_pick_minutes
+        from .gate_ui import pick_presets, run_pick_minutes
 
-        result = run_pick_minutes(commands=commands, note=note)
+        result = run_pick_minutes(commands=commands, note=note,
+                                  presets=pick_presets(cfg.interval_min))
     except Exception:
         store.log("gate_error", detail=traceback.format_exc(limit=2)[-400:])
         return 4
