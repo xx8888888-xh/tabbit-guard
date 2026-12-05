@@ -518,6 +518,89 @@ def test_pick_ok_starts_counting_and_restores_browser(tmp_path, no_windows):
     assert ev and ev[-1]["minutes"] == 30 and ev[-1]["source"] == "guard_pick"
 
 
+def _restore_app(tmp_path) -> GuardApp:
+    return GuardApp(SimpleNamespace(after=lambda _ms, _fn: None), Config(), Store(tmp_path),
+                    presence_source=object(), test_mode=True)
+
+
+def test_restore_reads_session_from_machine_subtree(tmp_path):
+    """state_blob 的 session_active 在 machine 里：重启必须恢复本轮预算，而不是清零。"""
+    st = Store(tmp_path)
+    st.save_state({
+        "saved_epoch": time.time(),
+        "machine": {"phase": "counting", "session_active": True, "watched": 420.0,
+                    "session_watched": 420.0, "watch_log": [[0.0, 420.0]],
+                    "watch_limit_sec": 1800.0},
+        "quit_at": 0.0, "quit_reason": "",
+    })
+    app = _restore_app(tmp_path)
+    assert app.machine.phase == Phase.COUNTING
+    assert app.machine.session_active is True
+    assert app.machine.watched == pytest.approx(420.0)
+    assert app.machine.remaining_watch_sec() == pytest.approx(1380.0)
+    # 上一个进程的 monotonic 坐标不可复用：诊断账本清空，避免算出负区间/回填。
+    assert app.machine.watch_log == []
+
+
+def test_restore_keeps_lock_even_without_session_and_ignores_stale_snapshot(tmp_path):
+    st = Store(tmp_path)
+    st.save_state({
+        "saved_epoch": time.time(),
+        "machine": {"phase": "locked", "lock_kind": "full", "session_active": False,
+                    "lock_left": 200.0, "watch_limit_sec": 1800.0},
+    })
+    app = _restore_app(tmp_path)
+    assert app.machine.phase == Phase.LOCKED
+    assert app.machine.lock_left == pytest.approx(200.0)
+
+    stale = Store(tmp_path)
+    stale.save_state({
+        "saved_epoch": time.time() - 3600,
+        "machine": {"phase": "counting", "session_active": True, "watched": 600.0},
+    })
+    app2 = _restore_app(tmp_path)
+    assert app2.machine.phase == Phase.AWAIT_PICK
+    assert app2.machine.watched == 0.0
+
+
+def test_watch_limit_command_cannot_break_lock(tmp_path):
+    app = _app(tmp_path)
+    app.machine.phase = Phase.LOCKED
+    app.machine.lock_left = 300.0
+    res = GuardApp._handle_command(app, {"cmd": "set_watch_limit", "minutes": 30})
+    assert res["ok"] is False
+    assert app.machine.phase == Phase.LOCKED
+    assert app.machine.lock_left == pytest.approx(300.0)
+    assert any(e.get("type") == "watch_limit_refused" for e in _events(tmp_path))
+
+
+def test_cancel_quit_restores_lock_page_not_interrupt(tmp_path, monkeypatch):
+    app = _app(tmp_path)
+    calls: list[str] = []
+    monkeypatch.setattr(app, "show_lock", lambda: calls.append("lock"))
+    monkeypatch.setattr(app, "show_interrupt", lambda: calls.append("interrupt"))
+    app.gate_window = _Overlay()
+    app.gate_open = True
+    app._gate_return_to_overlay = True
+    app._gate_return_kind = "lock"
+    app.machine.phase = Phase.LOCKED
+
+    GuardApp.on_gate_action(app, "cancel_quit")
+
+    assert calls == ["lock"]
+    assert app.gate_open is False and app.gate_window is None
+
+
+def test_machine_config_keeps_live_budget_on_unrelated_settings(tmp_path):
+    app = object.__new__(GuardApp)
+    mc = GuardApp._machine_config_for(app, Config(interval_min=30), 3600.0,
+                                      preserve_budget=True)
+    mc2 = GuardApp._machine_config_for(app, Config(interval_min=45), 3600.0,
+                                       preserve_budget=False)
+    assert mc.interval_sec == pytest.approx(3600.0)
+    assert mc2.interval_sec == pytest.approx(45 * 60.0)
+
+
 def test_pick_cancel_keeps_minimized_and_throttles(tmp_path, no_windows):
     app = _app(tmp_path)
     app._prev_foreground = 555

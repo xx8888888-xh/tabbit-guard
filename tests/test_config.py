@@ -106,3 +106,22 @@ def test_unknown_keys_ignored(tmp_path):
     p = tmp_path / "c.json"
     p.write_text('{"interval_min": 10, "unknown": 1}', encoding="utf-8")
     assert load_config(p).interval_min == 10
+
+
+def test_nan_and_infinity_fall_back_to_defaults():
+    """JSON 里的 NaN/Infinity 会让 min/max 失效（interval_sec=nan → 永不打断）。"""
+    c = Config(interval_min=float("nan"), lock_min=float("inf"), grace_min=float("-inf"),
+               mini_rest_sec=float("nan"), extend_options=["x", 3, None]).normalized()
+    assert c.interval_min == 30.0
+    assert c.lock_min == 10.0
+    assert c.grace_min == 5.0
+    assert c.mini_rest_sec == 30.0
+    assert c.extend_options == [3]
+    assert c.interval_sec == 1800.0
+
+
+def test_save_config_is_atomic_and_reloadable(tmp_path):
+    p = tmp_path / "c.json"
+    save_config(Config(interval_min=20), p)
+    assert load_config(p).interval_min == 20
+    assert not list(tmp_path.glob("*.tmp"))

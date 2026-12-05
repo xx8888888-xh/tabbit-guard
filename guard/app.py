@@ -29,6 +29,15 @@ from .ui.web_overlay import WebOverlay, create_overlay, create_web_overlay, webv
 
 TICK_MS = 500
 FLUSH_EVERY = 10.0
+# 周期快照：每 10 秒落一条完整现场（计时/检测/界面/压制/延迟），
+# 排查“为什么没打断/为什么最小化/时间对不对”时不用再靠零散事件拼现场。
+SNAPSHOT_EVERY = 10.0
+# presence 变化日志的节流：Alt-Tab 抖动时同一秒内不重复刷。
+PRESENCE_LOG_GAP = 1.0
+# 同一异常 30 秒内只落一条（带 repeats），避免持续异常把日志刷爆。
+ERROR_LOG_GAP = 30.0
+# 同一 IPC 命令 0.5 秒内只记一条（托盘双击/旧页面重复请求）。
+IPC_LOG_GAP = 0.5
 # 锁定期重复弹出倒计时页的最小间隔：刚关掉这页就立刻再盖上来，会像“抢窗口”。
 # 只影响自动重弹；托盘里的恢复入口不受限制（那是用户主动要看）。
 LOCK_REENTRY_GAP = 5.0
@@ -108,14 +117,29 @@ class GuardApp:
         self._warm_started = False
         self._warm_busy = False
         self._warm_event = threading.Event()
+        self._warm_failed_at = 0.0       # 上次预热失败时刻：失败后退避，避免每 tick 重拉宿主
+        self._warm_cancel = False        # 冷启动已接管：迟到的预热宿主必须立即关闭
+        # 最近一次从 config.json 读到的 interval_min（未经入口选时长改写）。
+        # 热更新/设置保存时用它判断“用户真的改了间隔”，避免任意设置变更把本轮预算重置。
+        self._config_interval_min = float(getattr(cfg, "interval_min", 30.0))
         self.gate_window: object | None = None
         self.gate_open = False
         self.quiz_answers: dict | None = None
         self._quiz_recorded = False
         self._gate_return_to_overlay = False
+        self._gate_return_kind = ""
         self._pending_watch = 0.0
         self._last_flush = time.monotonic()
         self._last_tick = time.monotonic()
+        self._started_at = time.monotonic()
+        # 密集日志的内部状态（只影响写日志，不参与任何判定）
+        self._last_snapshot = 0.0
+        self._last_presence_key: tuple | None = None
+        self._last_presence_state: dict | None = None
+        self._last_presence_at = 0.0
+        self._presence_pending_key: tuple | None = None
+        self._err_state: tuple[str, float, int] = ("", 0.0, 0)
+        self._ipc_log_at: dict[str, float] = {}
         self._last_wall = clock.wall_now()
         self.clock_jump: dict | None = None   # 最近一次系统时钟跳变（仅记录，不参与计时）
         self._last_status = Presence()
@@ -152,25 +176,75 @@ class GuardApp:
     def _restore(self) -> None:
         snap = self.store.load_state()
         if snap:
-            gap = clock.wall_now() - float(snap.get("saved_epoch", 0))
-            if gap <= max(5, self.cfg.absent_end_sec) and snap.get("session_active"):
-                self.machine.restore(snap.get("machine", {}))
+            # state_blob 把会话字段放在 machine 子对象里；顶层 session_active 只是
+            # 兼容旧格式。以前只读顶层导致“恢复”永远不生效，重启即清空本轮额度/锁定。
+            machine_snap = snap.get("machine") if isinstance(snap.get("machine"), dict) else {}
+            try:
+                saved = float(snap.get("saved_epoch", 0) or 0)
+            except (TypeError, ValueError):
+                saved = 0.0
+            gap = clock.wall_now() - saved
+            try:
+                live_lock = float(machine_snap.get("lock_left", 0) or 0)
+            except (TypeError, ValueError):
+                live_lock = 0.0
+            session_active = bool(machine_snap.get("session_active", snap.get("session_active")))
+            phase_name = str(machine_snap.get("phase") or "")
+            # 锁定期/延长即使 session_active 丢失也必须恢复：这是硬约束，不能靠重启解锁。
+            must_restore = (session_active or live_lock > 0.0
+                            or phase_name in (Phase.LOCKED.value, Phase.EXTEND.value))
+            restored = False
+            # 0 <= gap <= 容忍窗口：时钟回拨造成的负 gap、未来时间戳的陈旧快照都不恢复。
+            if must_restore and 0.0 <= gap <= max(5, self.cfg.absent_end_sec):
+                self.machine.restore(machine_snap)
+                # watch_log 存的是上一个进程的 monotonic 坐标，跨进程不可复用；
+                # 它只是诊断账本，清掉不影响本轮预算与打断（真实计数用 watched）。
+                self.machine.watch_log = []
+                restored = True
                 # 避免把“上次已打断但没选择”的界面恢复出来
                 if self.machine.phase == Phase.INTERRUPT:
-                    self.machine.phase = Phase.COUNTING
-        if self.machine.phase == Phase.IDLE:
+                    self.machine.phase = (Phase.COUNTING if self.machine.session_active
+                                          else Phase.AWAIT_PICK)
+            if self.machine.phase == Phase.IDLE:
+                # 本次启动还没选过时长：先压着，浏览器一动就问“这次看多久”
+                self.machine.phase = Phase.AWAIT_PICK
+            try:
+                self.store.log("state_restore", gap_seconds=round(gap, 1), restored=restored,
+                               phase=self.machine.phase.value,
+                               session_active=bool(self.machine.session_active),
+                               session_seconds=round(self.machine.session_watched, 1),
+                               since_break=round(self.machine.watched, 1),
+                               window_watched=round(self.machine.window_watched(), 1))
+            except Exception:
+                pass
+        elif self.machine.phase == Phase.IDLE:
             # 本次启动还没选过时长：先压着，浏览器一动就问“这次看多久”
             self.machine.phase = Phase.AWAIT_PICK
 
     def start(self, with_panel: bool = True, *, keep_cooldown: bool = False) -> None:
         self.server = ControlServer(self._handle_command, self.store.dir)
-        self.server.start_server()
+        if self.server.start_server() is None:
+            self.store.log("control_server_failed", reason="no_free_port")
         self.procwatch.prime(time.monotonic())
         self.log.info("启动：数据目录=%s 后端=%s 自检=%s 冻结=%s",
                       self.store.dir, self.cfg.overlay_backend,
                       (self.selfcheck or {}).get("summary", "未运行"), getattr(sys, "frozen", False))
+        cfg = self.cfg
         self.store.log("app_start", frozen=bool(getattr(sys, "frozen", False)),
-                       panel=bool(with_panel), pid=os.getpid())
+                       panel=bool(with_panel), pid=os.getpid(),
+                       data_dir=str(self.store.dir), backend=cfg.overlay_backend,
+                       ui_safe=bool(self.ui_safe),
+                       selfcheck_ok=(self.selfcheck or {}).get("ok"),
+                       selfcheck_summary=(self.selfcheck or {}).get("summary", ""),
+                       interval_min=cfg.interval_min, window_min=cfg.window_min,
+                       lock_min=cfg.lock_min, mini_rest_sec=cfg.mini_rest_sec,
+                       cycle_extend_min=cfg.cycle_extend_min,
+                       idle_max_sec=cfg.idle_max_sec,
+                       count_when_unfocused=bool(cfg.count_when_unfocused),
+                       count_when_minimized=bool(cfg.count_when_minimized),
+                       focus_debounce_sec=cfg.focus_debounce_sec,
+                       time_scale=cfg.time_scale, media_exempt=bool(cfg.media_exempt),
+                       status_window=bool(getattr(cfg, "status_window", True)))
         if self.ui_safe:
             code = self.selfcheck.get("code") or "SC_UNKNOWN"
             self.store.log("ui_safe_only", code=code, summary=self.selfcheck.get("summary", ""))
@@ -219,6 +293,7 @@ class GuardApp:
     def _handle_command(self, cmd: dict) -> dict:
         """控制通道在线程里被调用，只把命令塞进队列，由 Tk 主线程执行。"""
         name = (cmd or {}).get("cmd", "")
+        self._log_ipc(name, cmd or {})
         if name == "status":
             return self.status()
         if name == "auth_unlock":
@@ -232,6 +307,9 @@ class GuardApp:
                 secs = self.machine.set_watch_limit(float(cmd.get("minutes") or 0.0) * 60.0,
                                                     scale=self.cfg.time_scale)
             except (TypeError, ValueError) as exc:
+                # 强制休息/打断页/延长中重新选时长会绕过剩余约束：拒绝并留痕。
+                self.store.log("watch_limit_refused", phase=self.machine.phase.value,
+                               minutes=cmd.get("minutes"), reason=str(exc))
                 return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
             # 面板/托盘文案读的是 cfg，这里同步一份，避免显示“30 分钟”却按 60 分钟计时
             self.cfg.interval_min = secs / 60.0
@@ -330,6 +408,7 @@ class GuardApp:
                     if self.gate_window:
                         self.gate_window.click_button(cmd.get("key", ""))
             except Exception:
+                self._log_error(f"command:{name}", traceback.format_exc())
                 traceback.print_exc()
 
     # ----------------------------------------------------------------- 计时
@@ -382,7 +461,13 @@ class GuardApp:
             self._last_wall = wall
             lag = now - self._last_tick
             self._last_tick = now
-            presence = self.source.poll()
+            try:
+                presence = self.source.poll()
+            except Exception:
+                # 检测失败（win32 临时异常/句柄耗尽）不能把整条 tick 链路带走：
+                # 保留上一次现场继续跑，至少计时/落盘/恢复不会静默停摆。
+                self._log_error("detect", traceback.format_exc())
+                presence = self._last_status
             self._last_status = presence
             self.procwatch.cfg = self.cfg
             try:
@@ -408,6 +493,9 @@ class GuardApp:
             elif self._count_streak >= need:
                 self._count_ready = True
                 self.store.log("count_resume", after_focused=need)
+
+            # 检测现场变化（前台/最小化/空闲/去抖结果）：立即落一条，排查“为什么没计时”
+            self._log_presence_change(now, presence)
 
             lock_layer = self.machine.phase == Phase.LOCKED
             # 锁定期倒计时页不算“挡着计时”：锁定期按真实时间倒数，关掉页面也不会偷时间
@@ -446,18 +534,24 @@ class GuardApp:
                 # 主线程被短时卡住（冷启动/系统繁忙）：记下来，排查“打断晚到几秒”只靠这个
                 self.store.log("tick_lag", seconds=round(lag, 2), phase=self.machine.phase.value,
                                blocked=blocked)
-            res = self.machine.tick(now, self._count_ready and not self.paused and not self.suspended, blocked)
+            # 分别传：窗口还在（present）→ 会话继续；此刻前台（counting）→ 才累计。
+            # 后台/最小化只暂停计时，不会结束会话，也不会触发“重新问时长”。
+            counting_now = self._count_ready and not self.paused and not self.suspended
+            session_present = bool(presence.has_window) and not self.paused and not self.suspended
+            res = self.machine.tick(now, session_present, blocked, counting=counting_now)
 
             if res.watched_delta > 0:
                 self._pending_watch += res.watched_delta
 
             for evt in res.events:
                 if evt == "session_start":
-                    self.store.log("session_start", title=presence.title, pids=list(presence.pids), reason=presence.reason)
+                    self.store.log("session_start", title=presence.title, pids=list(presence.pids),
+                                   reason=presence.reason, **self._session_log_fields(presence))
                     self._flush_watch()
                 elif evt == "session_end":
                     self._flush_watch()
-                    self.store.log("session_end", seconds=round(self.machine.session_watched, 1))
+                    self.store.log("session_end", seconds=round(self.machine.session_watched, 1),
+                                   **self._session_log_fields(presence))
                 elif evt == "interrupt":
                     self._interrupt_shown_at = None
                     self._start_mini_rest()
@@ -468,7 +562,7 @@ class GuardApp:
                 elif evt == "lock_begin":
                     self._enter_full_lock()
                 elif evt == "session_resume":
-                    self.store.log("session_resume")
+                    self.store.log("session_resume", **self._session_log_fields(presence))
 
             # 全屏压住的提醒：一旦全屏结束就补发一条可读 Toast（每 2s 至多探一次）
             self._tick_pending_reminder(now)
@@ -523,10 +617,19 @@ class GuardApp:
             # 提前 45s 预热（真机：到点前 45s 拉起 WebView2，正常 1–3s 完成；机器繁忙时也能赶在
             # 打断前就绪，避免到点时主线程被冷启动卡住）。不在计时/无 Tabbit 时预热，收起即销毁。
             remain = self.machine.next_interrupt_in()
+            # 预热宿主只在“马上要打断”时保留：暂停/延长/休息让剩余时间变远时必须及时销毁，
+            # 否则一个 WebView2 宿主（约 100MB + 子进程）会一直常驻到退出。
+            if (self._web_warm is not None and not self._warm_busy
+                    and (remain is None or remain > 60.0)):
+                self._close_warm()
+                self._warm_started = False
             if (self.cfg.prewarm and remain is not None and remain <= 45
                     and self.overlay is None and not self.gate_open):
                 self._warm_started = True
                 self._ensure_prewarm()
+
+            # 周期快照放在所有状态推进之后：这一条就是本 tick 结束时的完整现场
+            self._log_snapshot(now, presence, lag, blocked)
 
             if now - self._last_flush >= FLUSH_EVERY:
                 self._flush_watch()
@@ -534,6 +637,7 @@ class GuardApp:
             if self.on_state_change:
                 self.on_state_change()
         except Exception:
+            self._log_error("tick", traceback.format_exc())
             traceback.print_exc()
         finally:
             if not self._quitting:
@@ -541,9 +645,176 @@ class GuardApp:
 
     def _flush_watch(self) -> None:
         if self._pending_watch > 0.2:
-            self.store.log("watch", seconds=round(self._pending_watch, 3))
+            p = self._last_status
+            try:
+                window_watched = round(self.machine.window_watched(), 1)
+            except Exception:
+                window_watched = 0.0
+            self.store.log("watch", seconds=round(self._pending_watch, 3),
+                           session_seconds=round(self.machine.session_watched, 1),
+                           since_break=round(self.machine.watched, 1),
+                           window_watched=window_watched,
+                           phase=self.machine.phase.value,
+                           counts=bool(self._count_ready),
+                           idle_sec=round(float(p.idle_sec), 1),
+                           foreground=bool(p.foreground),
+                           minimized=bool(p.all_minimized),
+                           hwnd=int(p.window_hwnd))
             self._pending_watch = 0.0
         self._last_flush = time.monotonic()
+
+    # ----------------------------------------------------------- 密集日志
+    def _presence_state(self, presence) -> dict:
+        """写进快照/变化日志的检测现场（都是标量，方便 grep）。"""
+        return {
+            "detected": bool(presence.detected),
+            "has_window": bool(presence.has_window),
+            "counts": bool(presence.counts),
+            "debounced": bool(self._count_ready),
+            "foreground": bool(presence.foreground),
+            "minimized": bool(presence.all_minimized),
+            "active": bool(presence.active),
+            "windows": int(presence.window_count),
+            "instances": int(presence.instances),
+            "hwnd": int(presence.window_hwnd),
+            "idle_sec": round(float(presence.idle_sec), 1),
+            "reason": str(presence.reason or ""),
+            "title": str(presence.title or "")[:80],
+        }
+
+    def _presence_key(self, presence) -> tuple:
+        """判定“状态是否真的变了”的稳定键：不含每秒递增的 idle/reason 文本。"""
+        return (bool(presence.detected), bool(presence.has_window), bool(presence.counts),
+                bool(self._count_ready), bool(presence.foreground),
+                bool(presence.all_minimized), bool(presence.active),
+                int(presence.window_count), int(presence.window_hwnd))
+
+    def _session_log_fields(self, presence) -> dict:
+        """会话生命周期日志共用字段：把当时的账本和检测现场一起落下。"""
+        try:
+            window_watched = round(self.machine.window_watched(), 1)
+        except Exception:
+            window_watched = 0.0
+        return {
+            "session_seconds": round(self.machine.session_watched, 1),
+            "since_break": round(self.machine.watched, 1),
+            "window_watched": window_watched,
+            "phase": self.machine.phase.value,
+            "idle_sec": round(float(getattr(presence, "idle_sec", 0.0) or 0.0), 1),
+            "foreground": bool(getattr(presence, "foreground", False)),
+            "hwnd": int(getattr(presence, "window_hwnd", 0) or 0),
+        }
+
+    def _log_presence_change(self, now: float, presence) -> None:
+        key = self._presence_key(presence)
+        if self._last_presence_key is None:
+            state = self._presence_state(presence)
+            self.store.log("presence_change", changed=["initial"], **state)
+            self._last_presence_key = key
+            self._last_presence_state = state
+            self._last_presence_at = now
+            return
+        if key == self._last_presence_key:
+            self._presence_pending_key = None
+            return
+        if now - self._last_presence_at < PRESENCE_LOG_GAP:
+            self._presence_pending_key = key     # 下一 tick 再写，避免抖动刷屏
+            return
+        state = self._presence_state(presence)
+        prev = self._last_presence_state or {}
+        changed = [k for k, v in state.items() if k in prev and prev[k] != v]
+        self.store.log("presence_change", changed=changed or ["state"], **state)
+        self._last_presence_key = key
+        self._last_presence_state = state
+        self._last_presence_at = now
+        self._presence_pending_key = None
+
+    def _log_snapshot(self, now: float, presence, lag: float, blocked: bool) -> None:
+        """每 10 秒一条完整现场：即使状态没变化，也能按时间回放。"""
+        if now - self._last_snapshot < SNAPSHOT_EVERY:
+            return
+        self._last_snapshot = now
+        m = self.machine
+        try:
+            window_watched = round(m.window_watched(), 1)
+        except Exception:
+            window_watched = 0.0
+        nxt = m.next_interrupt_in()
+        self.store.log(
+            "snapshot",
+            phase=m.phase.value, state=m.state_code(),
+            session_active=bool(m.session_active),
+            session_seconds=round(m.session_watched, 1),
+            since_break=round(m.watched, 1),
+            window_watched=window_watched,
+            window_seconds=round(m.cfg.window_sec, 1),
+            interval_seconds=round(m.cfg.interval_sec, 1),
+            next_interrupt_in=None if nxt is None else round(nxt, 1),
+            extra_left=round(m.extra_left, 1),
+            lock_left=round(m.lock_left, 1),
+            lock_kind=m.lock_kind,
+            cycle_used=round(m.cycle_used, 1),
+            cycle_cap=round(m.cfg.cycle_cap_sec, 1),
+            interrupts=m.interrupts, extends=m.extends, renewals=m.renewals,
+            paused=bool(self.paused), suspended=bool(self.suspended),
+            suspend_reason=self.suspend_reason,
+            gate_open=bool(self.gate_open),
+            overlay=bool(self.overlay is not None),
+            overlay_kind=self._overlay_kind or "",
+            overlay_building=bool(self._overlay_building),
+            suppressing=bool(self._suppress_on),
+            suppressed_count=int(self._suppress_count),
+            lock_reentry_count=int(self._lock_reentry_count),
+            status_armed=bool(self.status_window_armed),
+            status_visible=bool(self.status_window_visible),
+            tick_lag_ms=round(lag * 1000.0, 1),
+            blocked=bool(blocked),
+            uptime=round(now - self._started_at, 1),
+            **self._presence_state(presence),
+        )
+
+    def _log_error(self, where: str, detail: str) -> None:
+        """异常落盘：同一异常 30 秒内只写一条，并累计被压掉的次数。"""
+        try:
+            lines = [ln for ln in (detail or "").strip().splitlines() if ln.strip()]
+            tail = lines[-1][:160] if lines else "unknown"
+            key = f"{where}:{tail}"
+            now = time.monotonic()
+            last_key, last_at, repeat = getattr(self, "_err_state", ("", 0.0, 0))
+            if key == last_key and now - last_at < ERROR_LOG_GAP:
+                self._err_state = (last_key, last_at, repeat + 1)
+                return
+            self._err_state = (key, now, 0)
+            self.store.log("error", where=where, detail=(detail or "")[-1600:],
+                           repeats=repeat)
+        except Exception:
+            pass
+
+    def _log_ipc(self, name: str, cmd: dict) -> None:
+        """控制通道来过的命令（status 是心跳，不记；其余命令留痕便于复现操作）。"""
+        if not name or name == "status":
+            return
+        try:
+            now = time.monotonic()
+            log_at = getattr(self, "_ipc_log_at", None)
+            if log_at is None:
+                log_at = self._ipc_log_at = {}
+            if now - log_at.get(name, 0.0) < IPC_LOG_GAP:
+                return
+            log_at[name] = now
+            fields = {}
+            for k, v in (cmd or {}).items():
+                if k in ("cmd", "overlay", "scene_factory"):
+                    continue
+                if isinstance(v, str):
+                    fields[k] = v[:160]
+                elif isinstance(v, (int, float, bool)) or v is None:
+                    fields[k] = v
+                else:
+                    fields[k] = f"<{type(v).__name__}>"
+            self.store.log("ipc", cmd=name, **fields)
+        except Exception:
+            pass
 
     # ------------------------------------------------------- 系统事件 / 热更新
     def _drain_power(self) -> None:
@@ -565,6 +836,8 @@ class GuardApp:
             self._flush_watch()  # 先把已经看过的时间结算，再冻结
             self.suspended = True
             self.suspend_reason = kind
+            # 锁屏/休眠开始这一刻封账：恢复后不要把整段睡眠按 5s 上限补计进来。
+            self.machine.skip_until(time.monotonic())
             self.store.log("system_pause", reason=kind, source=source,
                            since_break=round(self.machine.watched, 1))
             self._save_state()
@@ -574,9 +847,19 @@ class GuardApp:
             prev = self.suspend_reason
             self.suspended = False
             self.suspend_reason = ""
+            self.machine.skip_until(time.monotonic())
             self.store.log("system_resume", reason=prev, source=source,
                            since_break=round(self.machine.watched, 1))
             self._save_state()
+
+    def _machine_config_for(self, cfg: Config, live_interval_sec: float | None, *,
+                            preserve_budget: bool) -> MachineConfig:
+        """保留本轮入口选择的观看预算：改无关设置不能把 60 分钟重置回文件里的 30 分钟。"""
+        mc = MachineConfig.from_config(cfg)
+        if preserve_budget and live_interval_sec and live_interval_sec > 0.0:
+            mc.interval_sec = float(live_interval_sec)
+            mc.window_sec = max(float(mc.window_sec), mc.interval_sec)
+        return mc
 
     def _maybe_reload_config(self) -> None:
         """配置文件改了自动生效（不重启）：下一轮剩余时间按新间隔重算。"""
@@ -584,15 +867,31 @@ class GuardApp:
         if new is None:
             return
         old = self.cfg.interval_min
+        live_sec = self.machine.cfg.interval_sec
         self.cfg = new.normalized()
+        # 只有文件里的 interval_min 真的变了才重置本轮预算；改背景/主题/提示音等
+        # 其他字段（设置窗会整份保存）必须保留入口已选的 60 分钟。
+        file_interval_changed = abs(self.cfg.interval_min - self._config_interval_min) > 1e-9
+        if file_interval_changed:
+            self._config_interval_min = float(self.cfg.interval_min)
         if hasattr(self.source, "cfg"):
             self.source.cfg = self.cfg
         elif hasattr(self.source, "_cfg"):
             self.source._cfg = self.cfg
-        self.machine.cfg = MachineConfig.from_config(self.cfg)
+        self.machine.cfg = self._machine_config_for(
+            self.cfg, live_sec, preserve_budget=not file_interval_changed)
         remain = self.machine.next_interrupt_in()
-        self.store.log("config_reload", interval_min=self.cfg.interval_min, previous_interval_min=old,
-                       grace_min=self.cfg.grace_min, time_scale=self.cfg.time_scale,
+        self.store.log("config_reload", interval_min=self.cfg.interval_min,
+                       previous_interval_min=old, grace_min=self.cfg.grace_min,
+                       time_scale=self.cfg.time_scale, window_min=self.cfg.window_min,
+                       lock_min=self.cfg.lock_min, mini_rest_sec=self.cfg.mini_rest_sec,
+                       cycle_extend_min=self.cfg.cycle_extend_min,
+                       idle_max_sec=self.cfg.idle_max_sec,
+                       count_when_unfocused=bool(self.cfg.count_when_unfocused),
+                       count_when_minimized=bool(self.cfg.count_when_minimized),
+                       focus_debounce_sec=self.cfg.focus_debounce_sec,
+                       media_exempt=bool(self.cfg.media_exempt),
+                       status_window=bool(getattr(self.cfg, "status_window", True)),
                        next_interrupt_in=None if remain is None else round(remain, 1))
         self._notify("设置已更新", f"打断间隔 {self.cfg.interval_min:g} 分钟，下一轮即刻生效")
 
@@ -680,8 +979,12 @@ class GuardApp:
                         self.show_lock()
                         self._notify("锁定页意外关闭，已重新打开",
                                      f"禁看仍在继续，还剩 {human_duration(self.machine.lock_left)}。")
-                    else:
-                        self._notify("打断界面意外关闭", "已自动恢复计时")
+                    elif self.machine.phase == Phase.INTERRUPT:
+                        # 打断层宿主被杀/崩溃时，不能只是“恢复计时”——那等于关掉提醒即可无限看。
+                        # 按“我去学习”处理：最小化浏览器并进入强制休息，界面立刻有倒计时。
+                        self.store.log("overlay_lost", reason="host_exited", action="auto_study")
+                        self._notify("打断界面意外关闭", "已按“去学习”处理，开始强制休息。")
+                        self.study_flow(reason="host_exited")
                 else:
                     self.gate_window = None
                     self.gate_open = False
@@ -690,6 +993,17 @@ class GuardApp:
                                    total=len(QUESTIONS), reason="window_destroyed")
 
     # --------------------------------------------------------------- 打断界面
+    def _overlay_rect(self) -> tuple[int, int, int, int]:
+        """覆盖层实际落在哪块屏（与 winutil.overlay_bounds / WebOverlay 完全一致）。"""
+        from . import winutil
+
+        return winutil.overlay_bounds(getattr(self.cfg, "overlay_monitor", "all"))
+
+    def _scene_size(self) -> tuple[int, int]:
+        """Tk 兜底场景必须按“窗口实际尺寸”绘制；按虚拟桌面画会把按钮放到窗外。"""
+        _, _, w, h = self._overlay_rect()
+        return w, h
+
     def show_interrupt(self) -> None:
         if self.gate_open or self._quitting:
             return
@@ -697,7 +1011,15 @@ class GuardApp:
         self._quiz_recorded = False
         self._flush_watch()
         summary = self.store.summary()
-        self.store.log("interrupt", session_seconds=round(self.machine.session_watched, 1))
+        self.store.log("interrupt", session_seconds=round(self.machine.session_watched, 1),
+                       since_break=round(self.machine.watched, 1),
+                       window_watched=round(self.machine.window_watched(), 1),
+                       interval_seconds=round(self.machine.cfg.interval_sec, 1),
+                       cycle_used=round(self.machine.cycle_used, 1),
+                       phase=self.machine.phase.value,
+                       idle_sec=round(float(self._last_status.idle_sec), 1),
+                       foreground=bool(self._last_status.foreground),
+                       hwnd=int(self._last_status.window_hwnd))
         summary = self.store.summary()  # 打点后重新统计，保证“第 N 次”准确
         # 日汇总视图只读 quiz/*.jsonl：每次打断也写一条轻量记录（不另起存储）
         self.store.record_quiz({
@@ -710,7 +1032,7 @@ class GuardApp:
         self._overlay_title = str(spec.get("title") or "")
 
         def scene_factory():
-            (vw, vh) = art_size_for_screen()
+            (vw, vh) = self._scene_size()
             return build_interrupt_scene(
                 (vw, vh),
                 session_text=human_duration(self.machine.session_watched),
@@ -737,9 +1059,14 @@ class GuardApp:
             threading.Thread(target=self._build_web_overlay, args=(spec, scene_factory, "interrupt"),
                              daemon=True).start()
         else:
-            self.overlay = create_overlay(self.root, scene_factory, self.on_overlay_action, self.cfg, spec,
-                                          on_fallback=self._overlay_fallback)
-            self._finish_interrupt()
+            try:
+                self.overlay = self._create_tk_overlay(scene_factory)
+                self._finish_interrupt()
+            except Exception as exc:
+                self.store.log("overlay_failed", backend="tk",
+                               reason=f"{type(exc).__name__}: {exc}")
+                self._notify("打断界面没能打开", "已按“去学习”处理，开始强制休息。")
+                self.study_flow(reason="overlay_failed")
 
     def _build_web_overlay(self, spec: dict, scene_factory, kind: str = "interrupt") -> None:
         """后台线程：拿预热宿主或冷启动 WebView2，成功后经命令队列回主线程挂接。"""
@@ -770,14 +1097,35 @@ class GuardApp:
                     pass
             self.store.log("overlay_discarded", reason=reason)
             return
+        # 后台建层期间阶段可能已经变了（20s 自动学习/用户选择了延长）：
+        # 迟到的倒计时页/打断页不能压在新状态上，否则会出现点不动的假页面。
+        machine = getattr(self, "machine", None)
+        if machine is not None:
+            if kind == "lock" and machine.phase != Phase.LOCKED:
+                reason = "phase_changed"
+            elif kind == "interrupt" and machine.phase != Phase.INTERRUPT:
+                reason = "phase_changed"
+        if reason:
+            if ov is not None:
+                try:
+                    ov.close()
+                except Exception:
+                    pass
+            self.store.log("overlay_discarded", reason=reason, phase=getattr(
+                getattr(machine, "phase", None), "value", ""))
+            return
         if ov is None:
-            # 后台没起来（启动失败/超时）：主线程建 tk 兜底，保证一定有一屏
+            # 后台没起来（启动失败/超时）：主线程直接建 Tk 兜底，不能再走 create_overlay，
+            # 否则它会先重试一遍 WebView2（25s 启动 + 12s 首帧），到点打断会假死几十秒。
             try:
-                ov = create_overlay(self.root, scene_factory, self.on_overlay_action, self.cfg, spec,
-                                    on_fallback=self._overlay_fallback)
+                ov = self._create_tk_overlay(scene_factory)
             except Exception as exc:
                 self.store.log("overlay_failed", reason=f"{type(exc).__name__}: {exc}")
                 self._notify("打断界面没能打开", "已恢复计时，稍后会再提醒")
+                if (machine is not None and machine.phase == Phase.INTERRUPT):
+                    # 连 Tk 兜底都建不出来：不能让 phase 永远停在 INTERRUPT（压制会一直
+                    # 最小化浏览器、又没有可操作的界面）。按“去学习”收口。
+                    self.study_flow(reason="overlay_failed")
                 return
         self.overlay = ov
         self._overlay_kind = kind
@@ -786,6 +1134,14 @@ class GuardApp:
             self._finish_lock()
         else:
             self._finish_interrupt()
+
+    def _create_tk_overlay(self, scene_factory):
+        """只在主线程创建 Tk 全屏层（web 兜底失败/自检降级时用），不再重试 WebView2。"""
+        from . import winutil
+        from .ui.overlay import FullscreenOverlay
+
+        bounds = winutil.overlay_bounds(getattr(self.cfg, "overlay_monitor", "all"))
+        return FullscreenOverlay(self.root, scene_factory(), self.on_overlay_action, bounds=bounds)
 
     def _start_pump(self) -> None:
         """覆盖层交互单独走 60ms 快泵：页面按钮点下去不该等 500ms 的 tick 才被看到。"""
@@ -796,15 +1152,25 @@ class GuardApp:
         self._pump_job = None
         if self._quitting or self.overlay is None:
             return
-        self._drain_overlay_actions()
-        if self.overlay is not None and not self._quitting:
-            self._pump_job = self.root.after(60, self._pump_overlay)
+        try:
+            self._drain_overlay_actions()
+        except Exception:
+            self._log_error("overlay_pump", traceback.format_exc())
+        finally:
+            # 无论如何都要续排：否则一次异常会让按钮快泵永久停摆，交互退化到 500ms tick。
+            if self.overlay is not None and not self._quitting:
+                self._pump_job = self.root.after(60, self._pump_overlay)
 
     def _finish_interrupt(self) -> None:
         self.overlay_count += 1
         self._interrupt_shown_at = time.monotonic()
         backend = "web" if hasattr(self.overlay, "webview2") else "tk"
         self._log_overlay_title(backend)
+        info = self._overlay_info() or {}
+        self.store.log("overlay_shown", kind="interrupt", backend=backend,
+                       overlay_count=self.overlay_count,
+                       hwnd=info.get("hwnd"), bounds=info.get("bounds"),
+                       host_pid=info.get("host_pid"))
         self.log.info("打断 #%d：后端=%s", self.overlay_count, backend)
         self._notify("该休息啦～", f"你在 Tabbit 里已经待了 {human_duration(self.machine.session_watched)}")
         self._capture_interrupt_shot()
@@ -929,6 +1295,7 @@ class GuardApp:
             if self._suppression_active():
                 self._suppress_scan()
         except Exception:
+            self._log_error("suppress", traceback.format_exc())
             self.log.exception("浏览器压制扫描失败")
         finally:
             self._schedule_suppress_tick()
@@ -1063,6 +1430,11 @@ class GuardApp:
         self._log_overlay_title(backend)
         self.log.info("锁定期页面：剩余 %.0fs，可续 %.0fs", self.machine.lock_left,
                       self.machine.remaining_cycle_allowance())
+        info = self._overlay_info() or {}
+        self.store.log("overlay_shown", kind="lock", backend=backend,
+                       lock_left=round(self.machine.lock_left, 1),
+                       hwnd=info.get("hwnd"), bounds=info.get("bounds"),
+                       host_pid=info.get("host_pid"))
         self.store.log("lock_layer_shown", lock_left=round(self.machine.lock_left, 1),
                        allowance=round(self.machine.remaining_cycle_allowance(), 1))
         self._start_suppression()
@@ -1235,7 +1607,9 @@ class GuardApp:
         if self._web_warm is None and self._warm_started:
             # 预热还在拉：等它（最多 20s），别在到点时又重新拉一个宿主——
             # 两个宿主同时冷启动只会更慢，还会把主线程卡更久。
-            self._warm_event.wait(timeout=20.0)
+            if not self._warm_event.wait(timeout=20.0):
+                # 等超时：迟到的预热宿主不能写回 _web_warm 与冷启动宿主抢同一个 profile。
+                self._warm_cancel = True
         with self._warm_lock:
             warm = self._web_warm
             self._web_warm = None
@@ -1252,16 +1626,25 @@ class GuardApp:
             self.cfg, spec, on_fallback=self._overlay_fallback)
 
     def _ensure_prewarm(self) -> None:
-        """只在打断前 12 秒预热 WebView2：既保证到点立刻显示，又不长期占用 ~100MB。"""
+        """只在打断前 45 秒预热 WebView2：既保证到点立刻显示，又不长期占用 ~100MB。"""
         if self.cfg.overlay_backend != "web" or not webview2_version():
+            # 没有 web 后端/WebView2：_take_overlay 不能空等 20s；直接说明“没有预热”。
+            self._warm_started = False
+            self._warm_event.set()
             return
         if self._warm_busy:
+            return
+        now = time.monotonic()
+        if self._warm_failed_at and now - self._warm_failed_at < 30.0:
+            # 失败后退避 30 秒：否则 500ms 的 tick 会反复冷启动宿主，进程/线程暴涨。
+            self._warm_event.set()
             return
         with self._warm_lock:
             if self._web_warm is not None and self._web_warm.alive:
                 return
             self._web_warm = None
         self._warm_busy = True
+        self._warm_cancel = False
         self._warm_event.clear()
         import threading
 
@@ -1273,11 +1656,12 @@ class GuardApp:
                 ov = WebOverlay(None, bounds=winutil.overlay_bounds(self.cfg.overlay_monitor),
                                 start_timeout=45.0)
                 with self._warm_lock:
-                    if self._quitting:
+                    if self._quitting or self._warm_cancel:
                         ov.close()
                         return
                     self._web_warm = ov
             except Exception as exc:
+                self._warm_failed_at = time.monotonic()
                 print(f"[overlay] 预热失败：{exc}", flush=True)
             finally:
                 self._warm_busy = False
@@ -1347,7 +1731,7 @@ class GuardApp:
         options = spec["extendOptions"]
 
         def scene_factory():
-            (vw, vh) = art_size_for_screen()
+            (vw, vh) = self._scene_size()
             return build_interrupt_scene(
                 (vw, vh),
                 session_text=human_duration(self.machine.lock_left),
@@ -1368,23 +1752,22 @@ class GuardApp:
         self._lock_last_shown = time.monotonic()
         self.store.log("lock_layer_request", lock_left=round(self.machine.lock_left, 1),
                        extendable=False, options=options)
-        if getattr(self.cfg, "overlay_backend", "web") == "web":
+        if getattr(self.cfg, "overlay_backend", "web") == "web" and not self.ui_safe:
             self._overlay_building = True
             import threading
 
             threading.Thread(target=self._build_web_overlay, args=(spec, scene_factory, "lock"),
                              daemon=True).start()
         else:
-            self.overlay = create_overlay(self.root, scene_factory, self.on_overlay_action, self.cfg, spec,
-                                          on_fallback=self._overlay_fallback)
+            self.overlay = self._create_tk_overlay(scene_factory)
             self._finish_lock()
 
     def _lock_reentry_allowed(self, now: float, presence: Presence) -> bool:
         """锁定期自动重弹倒计时页的唯一闸门。
 
         - 必须“禁止查看”真的还在生效（LOCKED 且 lock_left > 0）；
-        - 计时口径与计时层完全一致：要求 presence.counts（原始判据，含 count_when_minimized /
-          count_when_unfocused / active）与去抖后的 `_count_ready` 同时为真。只盯去抖值会在
+        - 计时口径与计时层完全一致：要求 presence.counts（原始判据，默认只看前台/最小化）与
+          去抖后的 `_count_ready` 同时为真。只盯去抖值会在
           用户刚关掉这页（同一 tick 里浏览器被最小化）时用上一秒的旧值再弹一次；
           只盯原始值又会在快速 Alt-Tab 上闪弹。两者同真才说明“计时层确实在计时”；
         - 仍要求有真实可见的浏览器窗口：prod 里“进程不存在”时 foreground 默认 True，
@@ -1450,17 +1833,23 @@ class GuardApp:
         except Exception:
             self.log.exception("启用边缘状态窗失败")
             return
+        was_armed = bool(getattr(self, "status_window_armed", False))
         self.status_window_armed = True
+        if not was_armed:
+            self.store.log("status_window_arm", armed=True)
         if persist and not bool(getattr(self.cfg, "status_window", True)):
             self._persist_status_window(True)
 
     def disarm_status_window(self, *, persist: bool = True) -> None:
+        was_armed = bool(getattr(self, "status_window_armed", False))
         self.status_window_armed = False
         if self.status_window is not None:
             try:
                 self.status_window.disarm()
             except Exception:
                 pass
+        if was_armed:
+            self.store.log("status_window_arm", armed=False)
         if persist and bool(getattr(self.cfg, "status_window", True)):
             self._persist_status_window(False)
 
@@ -1488,7 +1877,15 @@ class GuardApp:
 
     def _on_status_visibility(self, visible: bool) -> None:
         """边缘滑出/缩回：只更新显示状态，不影响“是否启用”。"""
-        self.status_window_visible = bool(visible)
+        visible = bool(visible)
+        if visible == bool(getattr(self, "status_window_visible", False)):
+            return
+        self.status_window_visible = visible
+        try:
+            self.store.log("status_window_visible", visible=visible,
+                           armed=bool(getattr(self, "status_window_armed", False)))
+        except Exception:
+            pass
 
     def _persist_status_window(self, enabled: bool) -> None:
         self.cfg.status_window = bool(enabled)
@@ -1812,9 +2209,12 @@ class GuardApp:
             now = time.monotonic()
             # set_presence 与 interrupt 可能在同一批命令里到达：先把会话建立起来，
             # 否则下一 tick 会把刚设成 INTERRUPT 的 phase 当成新会话重置回 COUNTING
+            events: list[str] = []
             if not self.machine.session_active:
-                self.machine.tick(now, True)
-            self.machine.fire_interrupt(now)
+                events = self.machine.tick(now, True).events
+            # tick 可能已经自然触发打断：不能再 fire 一次，否则 interrupts 记两次。
+            if "interrupt" not in events:
+                self.machine.fire_interrupt(now)
             self.show_interrupt()
 
     def close_overlay(self, wait: bool = False, restore_focus: bool = True) -> None:
@@ -1822,6 +2222,9 @@ class GuardApp:
         ov = self.overlay
         if ov is None:
             return
+        kind = self._overlay_kind or ""
+        backend = "web" if hasattr(ov, "host_pid") else "tk"
+        t0 = time.monotonic()
         self.overlay = None
         self._overlay_kind = ""
         if self._pump_job is not None:
@@ -1836,6 +2239,9 @@ class GuardApp:
                 ov.wait_exit(1.5)
         except Exception:
             pass
+        self.store.log("overlay_closed", kind=kind, backend=backend, wait=bool(wait),
+                       restore_focus=bool(restore_focus),
+                       ms=round((time.monotonic() - t0) * 1000.0, 1))
         prev = self._prev_foreground if restore_focus and not self._quitting else 0
         self._prev_foreground = 0
         if prev:
@@ -1852,6 +2258,8 @@ class GuardApp:
                        fg=winutil.foreground_hwnd())
 
     def _close_warm(self, wait: bool = False) -> None:
+        # 让仍在后台构建的预热线程在完成时看到取消标记并立刻关宿主，避免孤儿进程。
+        self._warm_cancel = True
         with self._warm_lock:
             ov = self._web_warm
             self._web_warm = None
@@ -1907,6 +2315,7 @@ class GuardApp:
             return
         self._quit_source = str(source or "unknown")
         self._gate_return_to_overlay = self.overlay is not None
+        self._gate_return_kind = self._overlay_kind or ""
         self.close_overlay(restore_focus=False)  # 三问界面马上接管前台
         self.gate.reset()
         self.gate_open = True
@@ -1916,14 +2325,15 @@ class GuardApp:
     def _render_gate(self) -> None:
         ok = self.gate.is_complete
         scene = build_quit_scene(
-            art_size_for_screen(),
+            self._scene_size(),
             questions=[(q.id, q.text) for q in QUESTIONS],
             answers=dict(self.gate.answers),
             enabled_keys={f"answer:{q.id}:{v}" for q in QUESTIONS for v in ("yes", "no")} | ({"confirm_quit"} if ok else set()),
             background=self.cfg.background_image,
         )
         if self.gate_window is None:
-            self.gate_window = FullscreenOverlay(self.root, scene, self.on_gate_action)
+            self.gate_window = FullscreenOverlay(self.root, scene, self.on_gate_action,
+                                                 bounds=self._overlay_rect())
         else:
             self.gate_window.update_scene(scene)
             try:
@@ -1952,7 +2362,15 @@ class GuardApp:
             self.finish_quit()
         elif key == "cancel_quit":
             self.close_gate()
-            if self._gate_return_to_overlay:
+            kind = self._gate_return_kind
+            was_open = self._gate_return_to_overlay
+            self._gate_return_to_overlay = False
+            self._gate_return_kind = ""
+            # 取消三问要恢复“原来正在拦你的那一页”：锁定期恢复锁页，
+            # 不能一律 show_interrupt（LOCKED 下会得到一个点不动的假打断页）。
+            if was_open and kind == "lock" and self.machine.phase == Phase.LOCKED:
+                self.show_lock()
+            elif was_open and kind == "interrupt" and self.machine.phase == Phase.INTERRUPT:
                 self.show_interrupt()
 
     def close_gate(self) -> None:
@@ -2081,6 +2499,15 @@ class GuardApp:
                 item = self.commands.get_nowait()
             except Exception:
                 return
+            if isinstance(item, dict) and item.get("cmd") == "overlay_ready":
+                # 退出中：后台刚建好的宿主必须立刻关掉，否则 1.2s 强杀会留下孤儿 WebView2。
+                late = item.get("overlay")
+                if late is not None:
+                    try:
+                        late.close()
+                    except Exception:
+                        pass
+                continue
             if isinstance(item, dict) and item.get("cmd") == "tk_destroy":
                 try:
                     self.root.destroy()
@@ -2185,14 +2612,24 @@ class GuardApp:
         return res
 
     def apply_config(self, cfg: Config) -> None:
-        self.cfg = cfg.normalized()
-        save_config(self.cfg, self.store.config_path)
+        live_sec = self.machine.cfg.interval_sec
+        new = cfg.normalized()
+        file_interval_changed = abs(new.interval_min - self._config_interval_min) > 1e-9
+        self.cfg = new
+        if file_interval_changed:
+            self._config_interval_min = float(new.interval_min)
+        try:
+            save_config(self.cfg, self.store.config_path)
+        except OSError:
+            # 配置目录不可写时仍然让本次设置在内存里生效，不能因此打断设置流程。
+            self.log.exception("保存配置失败")
         self.watcher.baseline()  # 自己写的，不触发热更新
         if hasattr(self.source, "cfg"):
             self.source.cfg = self.cfg
         elif hasattr(self.source, "_cfg"):
             self.source._cfg = self.cfg
-        self.machine.cfg = MachineConfig.from_config(self.cfg)
+        self.machine.cfg = self._machine_config_for(
+            self.cfg, live_sec, preserve_budget=not file_interval_changed)
 
     # ------------------------------------------------------------------- 其它
     def _notify(self, title: str, message: str) -> None:

@@ -6,6 +6,21 @@ import json
 import os
 from ctypes import wintypes
 
+# shcore 只在取每屏 DPI 时用；状态窗每 30ms 轮询一次鼠标，不能每次都重新 WinDLL 加载。
+_SHCORE = None
+_SHCORE_TRIED = False
+
+
+def _shcore_module():
+    global _SHCORE, _SHCORE_TRIED
+    if not _SHCORE_TRIED:
+        _SHCORE_TRIED = True
+        try:
+            _SHCORE = ctypes.WinDLL("shcore", use_last_error=True)
+        except Exception:
+            _SHCORE = None
+    return _SHCORE
+
 
 def enable_dpi_awareness() -> None:
     """必须在创建任何 Tk 窗口之前调用，否则高分屏会糊。"""
@@ -161,6 +176,12 @@ def _rect_on_some_monitor(rect: tuple[int, int, int, int], mons: list[dict]) -> 
     return False
 
 
+def _rect_on_monitor(rect: tuple[int, int, int, int], mon_rect) -> bool:
+    """矩形是否落在指定显示器上（用于只检查窗口所在屏的任务栏）。"""
+    return (rect[2] > mon_rect[0] and rect[0] < mon_rect[2]
+            and rect[3] > mon_rect[1] and rect[1] < mon_rect[3])
+
+
 def taskbars() -> list[int]:
     """所有任务栏窗口（主屏 + 副屏），用于「任务栏是否可见」判定。"""
     try:
@@ -252,6 +273,15 @@ def exclusive_fullscreen_check(hwnd: int, window_classes: list[str] | None) -> d
     if not _rect_covers(rect, tuple(mon["rect"])):
         # 最大化窗口只铺到工作区（任务栏还露着），不算独占全屏
         return {"ok": False, "reason": "rect_not_fullscreen", **ev}
+    try:
+        import win32gui
+
+        # 任务栏自动隐藏时，普通“最大化”窗口的矩形也会铺满整块屏；用窗口状态
+        # 把“最大化”排除掉，避免把日常最大化误判成 F11 独占全屏（多响提示音、延迟 Toast）。
+        if win32gui.IsZoomed(int(hwnd)):
+            return {"ok": False, "reason": "maximized_not_exclusive", **ev}
+    except Exception:
+        pass
 
     bars = taskbars()
     if not bars:
@@ -269,8 +299,9 @@ def exclusive_fullscreen_check(hwnd: int, window_classes: list[str] | None) -> d
             brect = window_rect(bar)
             if brect is None:
                 return {"ok": False, "reason": "taskbar_unknown", **ev}
-            if not _rect_on_some_monitor(brect, mons):
-                bars_seen.append({"hwnd": bar, "visible": False, "reason": "offscreen"})
+            if not _rect_on_monitor(brect, mon["rect"]):
+                # 别的显示器上的任务栏不可能盖住本窗口；自动隐藏滑出屏幕的也在这里排除。
+                bars_seen.append({"hwnd": bar, "visible": False, "reason": "other_monitor"})
                 continue
             if not _rect_covers(rect, brect):
                 ev["taskbar"] = bars_seen + [{"hwnd": bar, "visible": True, "covered": False,
@@ -507,11 +538,7 @@ def monitors() -> list[dict]:
     if sim:
         return sim
     u = ctypes.windll.user32
-    shcore = None
-    try:
-        shcore = ctypes.WinDLL("shcore", use_last_error=True)
-    except Exception:
-        shcore = None
+    shcore = _shcore_module()
 
     out: list[dict] = []
 

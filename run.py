@@ -25,15 +25,20 @@ sys.path.insert(0, str(ROOT))
 
 
 def _bootstrap_logging(data_dir: Path) -> None:
+    """挂文件日志；日志目录/文件不可写时退化为只输出到 stderr，绝不让程序起不来。"""
     from logging.handlers import RotatingFileHandler
 
-    logs = data_dir / "logs"
-    logs.mkdir(parents=True, exist_ok=True)
-    handler = RotatingFileHandler(logs / "guard.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     root = logging.getLogger()
     root.setLevel(logging.INFO)
-    root.addHandler(handler)
+    try:
+        logs = data_dir / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(logs / "guard.log", maxBytes=1_000_000,
+                                      backupCount=3, encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        root.addHandler(handler)
+    except Exception:
+        pass
     if sys.stderr is not None:
         stream = logging.StreamHandler(sys.stderr)
         stream.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
@@ -421,6 +426,43 @@ $hits | ForEach-Object {{ Write-Output $_ }}
     return 0
 
 
+_INSTANCE_MUTEX = None
+
+
+def _acquire_single_instance(data_path: Path) -> bool:
+    """命名互斥体保证同一数据目录只有一个守门员进程。
+
+    TCP 探测/端口绑定在 Windows 上都可能因 SO_REUSEADDR 或主线程忙而误判，
+    这里用内核对象做最后一道闸：已存在同名互斥体就说明已有实例在跑。
+    """
+    global _INSTANCE_MUTEX
+    try:
+        import ctypes
+        import hashlib
+
+        key = hashlib.sha1(str(Path(data_path)).lower().encode("utf-8")).hexdigest()[:16]
+        name = f"Local\\TabbitGuard-{key}"
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.SetLastError.argtypes = [ctypes.c_uint32]
+        # 必须先清零：CreateMutexW 成功时不会主动清 LastError，旧值可能恰好是
+        # ERROR_ALREADY_EXISTS(183)，会把自己刚创建的互斥体误判成“已有实例”。
+        kernel32.SetLastError(0)
+        handle = kernel32.CreateMutexW(None, False, name)
+        err = ctypes.get_last_error()
+        if not handle:
+            return True  # 拿不到互斥体时宁可允许启动，也不让程序完全起不来
+        if err == 183:  # ERROR_ALREADY_EXISTS
+            kernel32.CloseHandle(handle)
+            return False
+        _INSTANCE_MUTEX = handle
+        return True
+    except Exception:
+        return True
+
+
 def _run_gui(args) -> int:
     from guard import winutil
 
@@ -438,7 +480,11 @@ def _run_gui(args) -> int:
     from guard.ipc import send_command
 
     d = data_dir()
-    # 单实例：已有实例就把它叫出来
+    # 单实例：已有实例就把它叫出来（命名互斥体优先，TCP 探测只作旧版本兼容）
+    if not _acquire_single_instance(d):
+        if not send_command(d, {"cmd": "panel"}, timeout=0.6):
+            print("Tabbit Guard 已在运行。")
+        return 0
     if send_command(d, {"cmd": "status"}, timeout=0.6):
         send_command(d, {"cmd": "panel"}, timeout=0.6)
         print("Tabbit Guard 已在运行，已打开控制面板。")

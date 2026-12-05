@@ -10,14 +10,11 @@
    计时停止；即便进程仍在后台常驻。
 3. **多实例去重**：同一台机器开多个 Tabbit 实例/多窗口，`counts` 仍是布尔量，只算一份时间；
    `instances` 只作为探针展示（主进程数 = 父进程不在同一组内的进程数）。
-4. **只算前台 + 活跃**：`count_when_unfocused=False` 时，浏览器不在前台不计；
-   `idle_sec > idle_max_sec`（默认 90 秒）视为人不在，也不计；但 `media_exempt=True`
-   （默认开）时，浏览器有音频在播（WASAPI 峰值 >0.005）仍算在看——否则看视频手不动
-   会被判空闲，结果看两小时视频永远不触发打断。最小化默认不计
-   （`count_when_minimized=False`）；打开它时不再额外要求“必须在前台”
-   （最小化窗口不可能是前台），否则该开关在真实桌面上永远无效。
-   “被别的窗口挡住/切到后台”由 `count_when_unfocused` 单独控制。这修的是
-   “只看了 6 分钟却报 20 分钟”。
+4. **只算前台**：浏览器在前台才累计；切到后台/被遮挡/最小化一律暂停，回到前台继续。
+   `idle_sec` / `media_exempt` 只用于展示“用户是否在场”，不再决定是否计时——
+   否则看视频手不动会被误判为离开，造成“实际看了 20 分钟却只记 6 分钟”。
+   `count_when_unfocused` / `count_when_minimized` 是显式覆盖开关（默认关），
+   只有用户主动打开时才允许后台/最小化继续计时；默认行为就是严格前台计时。
 5. **去抖**：调用方按 `focus_debounce_sec`（默认 1.0 秒，2 个 0.5s 采样）连续确认同一状态，
    避免 Alt-Tab 抖动造成秒级碎片。
 """
@@ -124,7 +121,8 @@ def evaluate(
     #   所以打开它时必须同时豁免“必须在前台”，否则这个开关在真实桌面上永远不生效；
     # - count_when_unfocused：窗口被别的窗口挡住/切到后台时也计时。
     focused_ok = True if (cfg.count_when_unfocused or (minimized and cfg.count_when_minimized)) else foreground
-    counts = detected and (not minimized or cfg.count_when_minimized) and focused_ok and active
+    # 计时只认“前台 + 未最小化”：不在前台就暂停，回到前台继续；空闲时长不参与判定。
+    counts = detected and (not minimized or cfg.count_when_minimized) and focused_ok
 
     fg_hwnd = int(foreground_hwnd or 0)
     hwnd = 0
@@ -140,8 +138,6 @@ def evaluate(
         reason = "窗口已最小化"
     elif not foreground:
         reason = "浏览器不在前台"
-    elif not active:
-        reason = f"无输入 {int(idle)} 秒，按离开处理"
     else:
         reason = "正常"
     return Presence(
@@ -242,9 +238,9 @@ def sample_windows() -> list[WindowSample]:
         try:
             if not win32gui.IsWindowVisible(hwnd):
                 return True
+            # 标题为空不能当成“没有窗口”：跨完整性/UIPI 或窗口刚创建时 GetWindowText
+            # 可能取不到标题，但窗口确实可见、确实在计时。标题只用于展示。
             title = win32gui.GetWindowText(hwnd)
-            if not title:
-                return True
             _, pid = win32process.GetWindowThreadProcessId(hwnd)
             out.append(
                 WindowSample(

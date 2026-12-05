@@ -2,9 +2,10 @@
 
 - overrideredirect + toolwindow：没有标题栏、不占任务栏、不出现在 Alt+Tab；
 - 收起后直接 withdraw，屏幕上不留任何痕迹；
-- 每 120ms 看一次鼠标；进入所在屏右下角 HOT_W×HOT_H 的区域滑出，
+- 每 30ms 看一次鼠标；进入所在屏右下角 HOT_SIZE×HOT_SIZE 的区域滑出，
   离开面板与右下角区域 220ms 后缩回；
-- 不置顶、不抢焦点。
+- 平时不置顶、不抢焦点；只有当鼠标所在屏的前台窗口铺满整屏（F11/无边框全屏、
+  最大化）时，显示期间临时置顶，收起立刻取消——否则全屏窗口会把它盖住。
 """
 from __future__ import annotations
 
@@ -28,16 +29,25 @@ FONT_AVAIL = ("Microsoft YaHei UI", 10, "bold")
 FONT_TITLE = ("Microsoft YaHei UI", 9)
 
 W, H = 360, 214
-HOT_W, HOT_H = 140, 140   # 右下角热区：距右边缘 140px、距下边缘 140px 以内
-POLL_MS = 120       # 鼠标轮询
+HOT_SIZE = 10       # 右下角热区边长：只在屏幕最角落的 10×10 px 内触发
+POLL_MS = 30        # 鼠标轮询：热区仅 10px，加密采样避免快速甩过角落时漏判
+REFRESH_MS = 200    # 显示内容刷新：倒计时/剩余额度必须肉眼实时跳动
 LEAVE_MS = 220      # 离开面板后延迟收起，防手抖
 SLIDE_STEP_MS = 14
 SLIDE_STEPS = 7
 
 
-def in_hot_corner(px: int, py: int, rect) -> bool:
-    """鼠标是否在屏幕右下角的那一块热区里。"""
-    return px >= rect[2] - HOT_W and py >= rect[3] - HOT_H
+def in_hot_corner(px: int, py: int, rect, size: int = HOT_SIZE) -> bool:
+    """鼠标是否在屏幕右下角那一块 size×size 的热区里。"""
+    return px >= rect[2] - size and py >= rect[3] - size
+
+
+def covers_monitor(rect, mon_rect, tol: int = 2) -> bool:
+    """窗口矩形是否铺满整块屏（F11/无边框全屏；最大化含不可见边框也算）。"""
+    if not rect or not mon_rect:
+        return False
+    return (rect[0] <= mon_rect[0] + tol and rect[1] <= mon_rect[1] + tol
+            and rect[2] >= mon_rect[2] - tol and rect[3] >= mon_rect[3] - tol)
 
 
 class StatusWindow:
@@ -111,8 +121,10 @@ class StatusWindow:
         self._panel_x = right - W
         self._cancel_slide()
         self._hiding = False
+        float_above = self._foreground_fills_screen(rect)
         self.win.geometry(f"{W}x{H}+{right}+{self._panel_y}")   # 从屏幕外开始
         self.win.deiconify()
+        self._apply_float(float_above)
         self.win.lift()
         self._visible = True
         self._notify()
@@ -122,12 +134,14 @@ class StatusWindow:
 
     def hide_now(self, instant: bool = False) -> None:
         if not self.is_visible():
+            self._apply_float(False)
             self._visible = False
             self._notify()
             return
         if instant:
             self._cancel_slide()
             self._cancel_refresh()
+            self._apply_float(False)
             self.win.withdraw()
             self._visible = False
             self._hiding = False
@@ -144,6 +158,7 @@ class StatusWindow:
         self._cancel_poll()
         self._cancel_refresh()
         self._cancel_slide()
+        self._apply_float(False)
         try:
             self.win.destroy()
         except tk.TclError:
@@ -209,6 +224,22 @@ class StatusWindow:
                     {"rect": [0, 0, self.win.winfo_screenwidth(), self.win.winfo_screenheight()],
                      "work": [0, 0, self.win.winfo_screenwidth(), self.win.winfo_screenheight()]})
 
+    def _foreground_fills_screen(self, mon_rect) -> bool:
+        """鼠标所在屏的前台窗口铺满整屏 → 普通层会被盖住，显示期间需要临时置顶。"""
+        try:
+            hwnd = winutil.foreground_hwnd()
+            if not hwnd or hwnd == winutil.root_hwnd(self.win):
+                return False
+            return covers_monitor(winutil.window_rect(hwnd), mon_rect)
+        except Exception:
+            return False
+
+    def _apply_float(self, enabled: bool) -> None:
+        try:
+            self.win.attributes("-topmost", bool(enabled))
+        except tk.TclError:
+            pass
+
     # ---- 滑入 / 滑出
     def _slide_to(self, target_x: int, on_done=None) -> None:
         self._cancel_slide()
@@ -246,6 +277,7 @@ class StatusWindow:
 
     def _finish_hide(self) -> None:
         self._cancel_refresh()
+        self._apply_float(False)
         try:
             self.win.withdraw()
         except tk.TclError:
@@ -266,7 +298,7 @@ class StatusWindow:
     def _schedule_refresh(self) -> None:
         self._cancel_refresh()
         try:
-            self._refresh_job = self.win.after(500, self._tick)
+            self._refresh_job = self.win.after(REFRESH_MS, self._tick)
         except tk.TclError:
             self._refresh_job = None
 
@@ -282,8 +314,11 @@ class StatusWindow:
         self._refresh_job = None
         if not self.is_visible():
             return
-        self._refresh()
-        self._schedule_refresh()
+        try:
+            self._refresh()
+        finally:
+            # 即使某次取数异常，也要继续排下一次，不能让倒计时停在旧值上
+            self._schedule_refresh()
 
     def _refresh(self) -> None:
         try:
@@ -305,5 +340,6 @@ class StatusWindow:
             self.lbl_footer.configure(text=f"今天累计看了 {human_duration(watched)}")
             counting = self.app.machine.phase.value in ("counting", "extend")
             self.lbl_big.configure(fg=CORAL if counting else INK)
-        except tk.TclError:
+        except Exception:
+            # 取数失败不能中断刷新循环；下一拍继续重试
             self._refresh_job = None

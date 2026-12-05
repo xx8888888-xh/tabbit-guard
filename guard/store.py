@@ -75,50 +75,81 @@ class Store:
         self.events_path = self.dir / "events.jsonl"
         self.state_path = self.dir / "state.json"
         self.config_path = self.dir / "config.json"
+        # 日汇总缓存：日志加密后 status() 会被高频调用，不能每次都重解析整个 JSONL
+        self._summary_cache: dict[str, tuple[tuple[int, int, int] | None, Summary]] = {}
 
     # -------------------------------------------------------------- events
+    def _events_signature(self) -> tuple[int, int, int] | None:
+        try:
+            st = self.events_path.stat()
+        except OSError:
+            return None
+        return (int(st.st_mtime_ns), int(st.st_size), int(getattr(st, "st_ino", 0) or 0))
+
     def log(self, event_type: str, ts: float | None = None, **fields) -> dict:
         now = time.time() if ts is None else float(ts)
         evt = {
             "ts": datetime.fromtimestamp(now).astimezone().isoformat(timespec="seconds"),
             "epoch": now,
+            "mono": round(time.monotonic(), 3),   # 单调时钟：和 tick_lag/快照对账用
+            "pid": os.getpid(),
             "date": local_date(now),
             "type": event_type,
         }
         evt.update(fields)
-        with self.events_path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(evt, ensure_ascii=False) + "\n")
+        try:
+            with self.events_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(evt, ensure_ascii=False) + "\n")
+        except Exception as exc:
+            # 磁盘满/权限异常/字段不可序列化（孤立代理字符等）都不能把守卫弄崩：
+            # 退化成控制台一行提示。
+            print(f"[store] 事件写入失败：{type(exc).__name__}: {exc}", flush=True)
         return evt
 
     def read_events(self, date: str | None = None, limit: int | None = None) -> list[dict]:
         if not self.events_path.exists():
             return []
         out: list[dict] = []
-        with self.events_path.open("r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    evt = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if date is None or evt.get("date") == date:
-                    out.append(evt)
+        try:
+            with self.events_path.open("r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        evt = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(evt, dict):
+                        continue
+                    if date is None or evt.get("date") == date:
+                        out.append(evt)
+        except OSError:
+            return out
         return out[-limit:] if limit else out
 
     def summary(self, date: str | None = None) -> Summary:
         date = date or local_date()
+        sig = self._events_signature()
+        cached = self._summary_cache.get(date)
+        if cached is not None and cached[0] == sig:
+            return cached[1]
         s = Summary(date=date)
         for evt in self.read_events(date):
             t = evt.get("type")
             if t == "watch":
-                s.watched_sec += float(evt.get("seconds", 0))
+                try:
+                    s.watched_sec += float(evt.get("seconds", 0) or 0)
+                except (TypeError, ValueError):
+                    pass
             elif t == "interrupt":
                 s.interrupts += 1
             elif t == "extend":
                 s.extends += 1
-                s.extend_min += int(evt.get("minutes", 0))
+                try:
+                    s.extend_min += int(evt.get("minutes", 0) or 0)
+                except (TypeError, ValueError):
+                    pass
             elif t == "study":
                 s.study_count += 1
             elif t == "session_start":
@@ -134,9 +165,10 @@ class Store:
                     }
                 )
             ts = evt.get("epoch")
-            if isinstance(ts, (int, float)):
+            if isinstance(ts, (int, float)) and ts == ts:
                 s.first_ts = ts if s.first_ts is None else min(s.first_ts, ts)
                 s.last_ts = ts if s.last_ts is None else max(s.last_ts, ts)
+        self._summary_cache[date] = (sig, s)
         return s
 
     # ---------------------------------------------------------------- quiz
@@ -161,8 +193,12 @@ class Store:
         rec.update(record)
         rec["date"] = day
         path = self.quiz_dir / f"{day}.jsonl"
-        with path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        try:
+            with path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except OSError as exc:
+            # 磁盘满/目录不可写：统计少一条可以接受，绝不能让打断界面因此弹不出来。
+            print(f"[store] quiz 写入失败：{type(exc).__name__}: {exc}", flush=True)
         return path
 
     def read_quiz(self, date: str | None = None) -> list[dict]:
@@ -186,9 +222,17 @@ class Store:
 
     # --------------------------------------------------------------- state
     def save_state(self, blob: dict) -> None:
-        tmp = self.state_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(blob, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, self.state_path)
+        # 临时文件名带进程号：多实例/重启残留不会互相覆盖；写失败只提示不抛。
+        tmp = self.state_path.with_name(f"{self.state_path.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(json.dumps(blob, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, self.state_path)
+        except OSError as exc:
+            print(f"[store] 状态写入失败：{type(exc).__name__}: {exc}", flush=True)
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
     def load_state(self) -> dict:
         try:
@@ -203,16 +247,19 @@ class Store:
                 p.unlink()
             except FileNotFoundError:
                 pass
+        self._summary_cache.clear()
 
     def reset_today(self) -> None:
         """仅清除今天的事件（保留历史），用于验收/调试。"""
         if not self.events_path.exists():
+            self._summary_cache.clear()
             return
         today = local_date()
         kept = [e for e in self.read_events() if e.get("date") != today]
         with self.events_path.open("w", encoding="utf-8") as f:
             for e in kept:
                 f.write(json.dumps(e, ensure_ascii=False) + "\n")
+        self._summary_cache.clear()
 
 
 def last_days_summary(store: Store, days: int = 7) -> list[tuple[str, Summary]]:

@@ -34,6 +34,19 @@ def _assets_root() -> Path:
 ASSETS_DIR = _assets_root()
 
 
+def _safe_mkdir(p: Path) -> Path:
+    """目录不可写（只读 APPDATA/组策略/权限受限）时退回系统临时目录，而不是启动即崩。"""
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+    except OSError:
+        import tempfile
+
+        fallback = Path(tempfile.gettempdir()) / APP_NAME / p.name
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
 def data_dir() -> Path:
     """用户数据目录，默认 %APPDATA%\\TabbitGuard，可用环境变量覆盖（测试用）。"""
     override = os.environ.get("TABBIT_GUARD_DATA")
@@ -42,8 +55,7 @@ def data_dir() -> Path:
     else:
         base = os.environ.get("APPDATA") or str(Path.home())
         p = Path(base) / APP_NAME
-    p.mkdir(parents=True, exist_ok=True)
-    return p
+    return _safe_mkdir(p)
 
 
 def gate_path() -> Path:
@@ -54,11 +66,11 @@ def gate_path() -> Path:
     override = os.environ.get("TABBIT_GUARD_GATE")
     if override:
         p = Path(override)
-        p.parent.mkdir(parents=True, exist_ok=True)
+        _safe_mkdir(p.parent)
         return p
     base = os.environ.get("LOCALAPPDATA") or str(Path.home())
     p = Path(base) / APP_NAME / "gate.dat"
-    p.parent.mkdir(parents=True, exist_ok=True)
+    _safe_mkdir(p.parent)
     return p
 
 
@@ -75,6 +87,4 @@ def font_path() -> Path:
 
 
 def logs_dir() -> Path:
-    p = data_dir() / "logs"
-    p.mkdir(parents=True, exist_ok=True)
-    return p
+    return _safe_mkdir(data_dir() / "logs")

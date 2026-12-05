@@ -12,9 +12,13 @@ from .store import human_duration, mmss
 
 
 def status_text(machine, *, paused: bool = False, suspended: bool = False) -> tuple[str, str]:
-    """返回 (大字, 说明)。"""
+    """返回 (大字, 说明)。数值直接读状态机当前值，状态窗每秒多次刷新。"""
     if paused or suspended:
-        return ("已暂停", "计时暂停中，恢复后继续累计")
+        left = machine.remaining_watch_sec()
+        detail = "计时暂停中，恢复后继续累计"
+        if left is not None:
+            detail = f"计时暂停中；恢复后还能看 {mmss(left)}"
+        return ("已暂停", detail)
 
     phase = machine.phase
     if phase is Phase.COUNTING:
@@ -35,13 +39,20 @@ def status_text(machine, *, paused: bool = False, suspended: bool = False) -> tu
     if phase is Phase.AWAIT_PICK:
         return ("休息已结束", "浏览器仍收在任务栏；点开它会先问你这次看多久")
     if phase is Phase.ABSENT:
-        return ("暂停计时", "浏览器不在前台；回到浏览器会继续累计")
+        left = machine.remaining_watch_sec()
+        detail = f"本轮已看 {mmss(machine.session_watched)}"
+        if left is not None:
+            detail += f"；回到浏览器还能看 {mmss(left)}"
+        return ("暂停计时", detail)
     return ("未开始", "点开浏览器时会先问你这次看多久")
 
 
 def avail_text(machine, *, paused: bool = False, suspended: bool = False) -> str:
     """“还有多少时间能观看”：休息中就是还要等多久，其余阶段直说现在就能看。"""
     if paused or suspended:
+        left = machine.remaining_watch_sec()
+        if left is not None:
+            return f"可观看：恢复后还能看 {mmss(left)}"
         return "可观看：恢复计时后即可继续"
     phase = machine.phase
     if phase is Phase.COUNTING:
@@ -55,5 +66,8 @@ def avail_text(machine, *, paused: bool = False, suspended: bool = False) -> str
     if phase is Phase.AWAIT_PICK:
         return "可观看：现在就可以（点开浏览器确认时长）"
     if phase is Phase.ABSENT:
+        left = machine.remaining_watch_sec()
+        if left is not None:
+            return f"可观看：回到浏览器还能看 {mmss(left)}"
         return "可观看：现在就可以（回到浏览器即继续）"
     return "可观看：现在就可以（点开浏览器确认时长）"

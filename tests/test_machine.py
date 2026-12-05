@@ -15,7 +15,7 @@ def make(interval=1200.0, absent=90.0, now=0.0, window=3600.0, lock=300.0, cap=3
     )
 
 
-def run_seconds(m, seconds, present=True, blocked=False, step=1.0):
+def run_seconds(m, seconds, present=True, blocked=False, step=1.0, counting=None):
     """按固定步长推进时间，返回这一段的聚合结果。"""
     t = m._now
     agg = TickResult()
@@ -24,7 +24,7 @@ def run_seconds(m, seconds, present=True, blocked=False, step=1.0):
         dt = min(step, seconds - total)
         t += dt
         total += dt
-        res = m.tick(t, present, blocked)
+        res = m.tick(t, present, blocked, counting=counting)
         agg.watched_delta += res.watched_delta
         agg.events.extend(res.events)
     return agg
@@ -40,6 +40,68 @@ def test_session_starts_when_browser_present():
     res = m.tick(1.0, True)
     assert "session_start" in res.events
     assert m.phase == Phase.COUNTING and m.session_active
+
+
+def test_background_or_minimized_pauses_without_ending_session():
+    """浏览器还在、只是切后台/最小化：停表但会话保留；回前台接着计时。"""
+    m = make()
+    m.tick(0.0, True)
+    run_seconds(m, 10)
+    assert m.session_watched == pytest.approx(10.0, abs=0.2)
+
+    # 后台 120 秒（远大于 absent_end_sec=90）：只暂停，不结束会话、不进 AWAIT_PICK
+    res = run_seconds(m, 120, counting=False)
+    assert "session_end" not in res.events
+    assert m.session_active is True
+    assert m.phase == Phase.ABSENT
+    assert m.session_watched == pytest.approx(10.0, abs=0.2)
+
+    # 回到前台：同一个会话继续累计
+    res = run_seconds(m, 5, counting=True)
+    assert "session_resume" in res.events
+    assert m.phase == Phase.COUNTING
+    assert m.session_watched == pytest.approx(15.0, abs=0.3)
+
+
+def test_remaining_watch_sec_survives_background_pause():
+    """暂停/最小化只停表，剩余可看额度保持不动，状态窗才有正确的“还能看”。"""
+    m = make()
+    m.tick(0.0, True)
+    run_seconds(m, 600)
+    assert m.remaining_watch_sec() == pytest.approx(600.0, abs=1.0)
+    run_seconds(m, 30, counting=False)
+    assert m.remaining_watch_sec() == pytest.approx(600.0, abs=1.0)
+    assert m.phase == Phase.ABSENT
+
+
+def test_countdown_decreases_every_watched_second():
+    """倒计时必须看 1 秒减 1 秒，哪怕窗口里还压着更早的观看记录。"""
+    m = make(interval=1200.0, window=3600.0)
+    m.watch_log = [(0.0, 1500.0)]   # 更早的历史观看记录（修复前会被当成“已用额度”）
+    m._now = 1500.0
+    m.begin_watch()
+    last = m.remaining_watch_sec()
+    assert last == pytest.approx(1200.0, abs=0.1)
+    t = 1500.0
+    for _ in range(600):
+        t += 1.0
+        m.tick(t, True)
+        cur = m.remaining_watch_sec()
+        assert cur == pytest.approx(last - 1.0, abs=0.2)   # 只减不增
+        last = cur
+    assert m.remaining_watch_sec() == pytest.approx(600.0, abs=1.0)
+
+
+def test_remaining_does_not_grow_when_old_watch_time_ages_out():
+    """后台停留很久让旧记录滑出窗口：剩余额度也不能被“回填”得更多。"""
+    m = make(interval=1200.0, window=3600.0)
+    m.tick(0.0, True)
+    run_seconds(m, 600)
+    assert m.remaining_watch_sec() == pytest.approx(600.0, abs=1.0)
+    run_seconds(m, 3100, counting=False)    # 旧记录开始滑出窗口
+    assert m.remaining_watch_sec() == pytest.approx(600.0, abs=1.0)   # 不能变多
+    run_seconds(m, 10, counting=True)
+    assert m.remaining_watch_sec() == pytest.approx(590.0, abs=1.0)
 
 
 def test_interrupt_only_after_window_sum_exceeds_20_minutes():
@@ -380,6 +442,68 @@ def test_restore_interrupt_returns_to_counting():
     m2 = make()
     m2.restore(m.snapshot())
     assert m2.phase == Phase.COUNTING
+
+
+def test_restore_tolerates_corrupt_fields():
+    """state.json 被改坏（null/字符串/坏数组）时只能回落默认值，不能让守门员起不来。"""
+    m = make()
+    m.restore({
+        "phase": "locked", "session_active": "yes", "watched": "oops",
+        "watch_log": [["x"], (1, 2, 3), (0, 5)], "lock_left": None,
+        "extra_left": float("nan"), "interrupts": ["x"], "watch_limit_sec": "bad",
+    })
+    assert m.phase == Phase.LOCKED
+    assert m.watched == 0.0 and m.extra_left == 0.0 and m.lock_left == 0.0
+    assert m.watch_log == [(0.0, 5.0)]
+    assert m.interrupts == 0
+
+
+def test_set_watch_limit_cannot_bypass_lock_interrupt_or_extend():
+    """入口重新选时长不能把强制休息/打断页/延长清零（否则重开浏览器即可绕过）。"""
+    m = make()
+    m.tick(0, True)
+    run_seconds(m, 1202)
+    assert m.phase == Phase.INTERRUPT
+    with pytest.raises(ValueError):
+        m.set_watch_limit(1800)
+
+    m.resolve_extend(5)
+    assert m.phase == Phase.EXTEND
+    with pytest.raises(ValueError):
+        m.set_watch_limit(1800)
+
+    locked = make()
+    locked.tick(0, True)
+    run_seconds(locked, 1202)
+    locked.resolve_study()
+    with pytest.raises(ValueError):
+        locked.set_watch_limit(1800)
+    assert locked.phase == Phase.LOCKED and locked.lock_left > 0
+
+
+def test_study_still_locks_when_browser_session_already_ended():
+    """浏览器在打断期间关掉（session_active=False）：点“去学习”仍必须进入真实倒数的锁定。"""
+    m = make()
+    m.tick(0, True)
+    run_seconds(m, 1202)
+    run_seconds(m, 120, present=False)        # 超过 absent_end：会话结束，但打断阶段保留
+    assert m.session_active is False and m.phase == Phase.INTERRUPT
+
+    m.resolve_study()
+    assert m.phase == Phase.LOCKED
+    before = m.lock_left
+    run_seconds(m, 10, present=False)
+    assert m.lock_left == pytest.approx(before - 10, abs=1)   # 没有浏览器也要倒数
+
+
+def test_extend_enters_extend_even_without_session():
+    m = make()
+    m.tick(0, True)
+    run_seconds(m, 1202)
+    run_seconds(m, 120, present=False)
+    assert m.session_active is False
+    assert m.resolve_extend(5) > 0
+    assert m.phase == Phase.EXTEND
 
 
 def test_time_scale_from_config():

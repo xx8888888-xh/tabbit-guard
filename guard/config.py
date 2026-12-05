@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import os
 import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -32,8 +34,8 @@ class Config:
     sound_enabled: bool = True
     # 常驻状态窗：启动时显示；用户关掉后记住，下次不再自动弹（托盘可随时开关）。
     status_window: bool = True
-    idle_max_sec: float = 90.0           # 前台但 90 秒内无键鼠输入 → 视为“人不在”
-    media_exempt: bool = True            # 媒体豁免：浏览器有音频在播时，即使无输入也计时
+    idle_max_sec: float = 90.0           # 仅用于状态展示（是否在场）；计时只看前台
+    media_exempt: bool = True            # 仅用于状态展示；媒体播放不改变前台计时规则
     focus_debounce_sec: float = 1.0      # 前台/活跃判定去抖：连续 1 秒（2 个 0.5s 采样）为同一状态
     absent_end_sec: int = 90             # 浏览器消失多久后判定“本次使用结束”（容忍崩溃重启）
     # 节奏
@@ -73,25 +75,34 @@ class Config:
 
     def normalized(self) -> "Config":
         c = Config(**asdict(self))
-        c.process_names = [p.strip().lower().removesuffix(".exe") for p in c.process_names if p.strip()]
+        c.process_names = [p.strip().lower().removesuffix(".exe")
+                           for p in c.process_names if isinstance(p, str) and p.strip()]
         if not c.process_names:
             c.process_names = list(DEFAULT_PROCESS_NAMES)
-        c.interval_min = float(min(max(c.interval_min, 0.05), 600))
-        c.window_min = float(min(max(c.window_min, 1.0), 1440))
-        c.lock_min = float(min(max(c.lock_min, 0.05), 120))
-        c.mini_rest_sec = float(min(max(c.mini_rest_sec, 1.0), 600))
-        c.cycle_extend_min = float(min(max(c.cycle_extend_min, 0.05), 120))
-        c.grace_min = float(min(max(c.grace_min, 0.05), 120))
-        c.idle_max_sec = float(min(max(c.idle_max_sec, 5.0), 7200))
-        c.focus_debounce_sec = float(min(max(c.focus_debounce_sec, 0.0), 10.0))
-        c.extend_options = sorted({int(m) for m in c.extend_options if 1 <= int(m) <= 60}) or [1, 2, 3, 4, 5]
-        c.absent_end_sec = int(min(max(c.absent_end_sec, 5), 3600))
-        c.window_classes = [w.strip() for w in c.window_classes if w and w.strip()] or list(DEFAULT_WINDOW_CLASSES)
+        c.interval_min = float(min(max(_finite(c.interval_min, 30.0), 0.05), 600))
+        c.window_min = float(min(max(_finite(c.window_min, 60.0), 1.0), 1440))
+        c.lock_min = float(min(max(_finite(c.lock_min, 10.0), 0.05), 120))
+        c.mini_rest_sec = float(min(max(_finite(c.mini_rest_sec, 30.0), 1.0), 600))
+        c.cycle_extend_min = float(min(max(_finite(c.cycle_extend_min, 5.0), 0.05), 120))
+        c.grace_min = float(min(max(_finite(c.grace_min, 5.0), 0.05), 120))
+        c.idle_max_sec = float(min(max(_finite(c.idle_max_sec, 90.0), 5.0), 7200))
+        c.focus_debounce_sec = float(min(max(_finite(c.focus_debounce_sec, 1.0), 0.0), 10.0))
+        opts: set[int] = set()
+        for m in c.extend_options or []:
+            try:
+                v = int(m)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if 1 <= v <= 60:
+                opts.add(v)
+        c.extend_options = sorted(opts) or [1, 2, 3, 4, 5]
+        c.absent_end_sec = int(min(max(_finite(c.absent_end_sec, 90.0), 5), 3600))
+        c.window_classes = [w.strip() for w in c.window_classes if isinstance(w, str) and w.strip()] or list(DEFAULT_WINDOW_CLASSES)
         c.overlay_backend = c.overlay_backend if c.overlay_backend in ("web", "tk") else "web"
         c.overlay_monitor = c.overlay_monitor if c.overlay_monitor in ("all", "primary", "active") else "all"
-        c.time_scale = float(min(max(c.time_scale, 0.001), 10.0))
-        c.background_blur = float(min(max(c.background_blur, 0.0), 12.0))
-        c.interrupt_ignore_sec = float(min(max(c.interrupt_ignore_sec, 0.0), 600.0))
+        c.time_scale = float(min(max(_finite(c.time_scale, 1.0), 0.001), 10.0))
+        c.background_blur = float(min(max(_finite(c.background_blur, 6.0), 0.0), 12.0))
+        c.interrupt_ignore_sec = float(min(max(_finite(c.interrupt_ignore_sec, 30.0), 0.0), 600.0))
         return c
 
     # ---- 秒级换算（已应用 time_scale）----
@@ -120,6 +131,15 @@ class Config:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _finite(value, default: float) -> float:
+    """JSON 里的 NaN/Infinity 会被 float() 接受但 min/max 失效，这里统一回落默认值。"""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return float(default)
+    return v if math.isfinite(v) else float(default)
 
 
 def update_config(path: Path, **changes) -> Config:
@@ -156,8 +176,19 @@ def load_config(path: Path, problems: list[str] | None = None) -> Config:
 
 
 def save_config(cfg: Config, path: Path) -> None:
+    """原子写配置：先写同目录临时文件再替换，断电不会留下半截 JSON。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(cfg.normalized().to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(cfg.normalized().to_dict(), ensure_ascii=False, indent=2),
+                       encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def config_signature(path: Path) -> str:

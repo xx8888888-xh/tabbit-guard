@@ -24,6 +24,11 @@ ROOT = Path(__file__).resolve().parents[1]
 INSTALL_ROOT = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "Programs"
 DIST_ROOT = INSTALL_ROOT
 DIST = DIST_ROOT / "TabbitGuard"
+# 先在同一盘符下完整构建并自检，全部通过后再原子替换现网目录：
+# PyInstaller 失败时现网版本原样可用，不会出现“升级到一半程序没了”。
+STAGE_ROOT = DIST_ROOT / "TabbitGuard.staging"
+STAGING = STAGE_ROOT / "TabbitGuard"
+BACKUP = DIST_ROOT / "TabbitGuard.old"
 BUILD = ROOT / "build" / "pyinstaller"
 ICO = ROOT / "assets" / "icons" / "app-icon.ico"
 
@@ -67,7 +72,8 @@ GUIDE = """Tabbit Guard · 3 分钟上手
   6) 入口界面右上角有“⚙ 设置”：可改节奏、计时口径、主题和界面背景，保存即生效。
 
 打开浏览器（先选时长）
-  · 桌面快捷方式 / 开始菜单 / 任务栏统一指向：TabbitGuard.exe --launch-browser
+  · 桌面快捷方式 / 开始菜单指向：TabbitGuard.exe --launch-browser
+  · 任务栏固定项不会跟随升级自动改；升级后请取消固定再重新固定一次。
   · 直接双击 TabbitGuard.exe（不带参数）等同于 --launch-browser。
   · 浏览器已经开着时，点入口会先问时长，再把窗口交给守门员接管计时。
   · 选完时长却处于退出冷却期：本次不会打开浏览器，冷却结束再点一次即可。
@@ -142,7 +148,7 @@ def _install_running() -> bool:
     return any("TabbitGuard.exe" in line for line in out.splitlines()[1:])
 
 
-def build() -> int:
+def build(target: Path = STAGING) -> int:
     if not ICO.exists():
         print(f"缺图标：{ICO}")
         return 1
@@ -150,15 +156,18 @@ def build() -> int:
         print("安装目录里的 TabbitGuard.exe 正在运行（会被文件占用打断打包）。")
         print("请先退出守门员（托盘右键 → 关闭程序 → 答完三问），再重跑。")
         return 1
-    if DIST.exists():
-        shutil.rmtree(DIST, ignore_errors=True)
+    if target.exists():
+        shutil.rmtree(target, ignore_errors=True)
+    if target.parent.exists():
+        shutil.rmtree(target.parent, ignore_errors=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
     if BUILD.exists():
         shutil.rmtree(BUILD, ignore_errors=True)
     BUILD.mkdir(parents=True, exist_ok=True)
 
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
            "--onedir", "--windowed", "--name", "TabbitGuard",
-           f"--icon={ICO}", f"--distpath={DIST_ROOT}", f"--workpath={BUILD}",
+           f"--icon={ICO}", f"--distpath={target.parent}", f"--workpath={BUILD}",
            f"--specpath={BUILD}"]
     for name in HIDDEN_IMPORTS:
         cmd += ["--hidden-import", name]
@@ -166,58 +175,58 @@ def build() -> int:
     if _run(cmd) != 0:
         print("PyInstaller 失败")
         return 1
-    exe = DIST / "TabbitGuard.exe"
+    exe = target / "TabbitGuard.exe"
     if not exe.exists():
         print(f"没找到产物：{exe}")
         return 1
     return 0
 
 
-def stage() -> None:
+def stage(target: Path = STAGING) -> None:
     """把运行必需的东西摆到目录里；不放任何开发文件。"""
-    shutil.copytree(ROOT / "assets", DIST / "assets", dirs_exist_ok=True)
-    (DIST / "run_guard.bat").write_text(RUN_BAT, encoding="utf-8", newline="\r\n")
-    (DIST / "使用说明.txt").write_text(GUIDE, encoding="utf-8-sig", newline="\r\n")
-    (DIST / "第三方组件与许可.txt").write_text(LICENSES, encoding="utf-8-sig", newline="\r\n")
+    shutil.copytree(ROOT / "assets", target / "assets", dirs_exist_ok=True)
+    (target / "run_guard.bat").write_text(RUN_BAT, encoding="utf-8", newline="\r\n")
+    (target / "使用说明.txt").write_text(GUIDE, encoding="utf-8-sig", newline="\r\n")
+    (target / "第三方组件与许可.txt").write_text(LICENSES, encoding="utf-8-sig", newline="\r\n")
 
 
-def verify_layout() -> bool:
+def verify_layout(target: Path = STAGING) -> bool:
     """分发目录不该出现开发文件；关键文件必须齐。"""
     ok = True
     for name in ("TabbitGuard.exe", "run_guard.bat", "使用说明.txt",
                  "assets/guard-screen.html", "assets/icons/app-icon.ico",
                  "assets/fonts/ZCOOLKuaiLe-Regular.ttf"):
-        if not (DIST / name).exists():
+        if not (target / name).exists():
             print(f"[layout] 缺文件：{name}")
             ok = False
-    bad = [p for p in DIST.rglob("*") if p.name in FORBIDDEN]
+    bad = [p for p in target.rglob("*") if p.name in FORBIDDEN]
     if bad:
         print(f"[layout] 混入开发文件：{bad[:5]}")
         ok = False
-    py_files = [p for p in DIST.rglob("*.py") if "_internal" not in p.parts]
+    py_files = [p for p in target.rglob("*.py") if "_internal" not in p.parts]
     if py_files:
         print(f"[layout] 源码外露：{py_files[:5]}")
         ok = False
-    exe_bytes = (DIST / "TabbitGuard.exe").stat().st_size
-    total = sum(p.stat().st_size for p in DIST.rglob("*") if p.is_file())
+    exe_bytes = (target / "TabbitGuard.exe").stat().st_size
+    total = sum(p.stat().st_size for p in target.rglob("*") if p.is_file())
     print(f"[layout] exe {exe_bytes / 1024 / 1024:.1f} MB，整个目录 {total / 1024 / 1024:.1f} MB")
     return ok
 
 
-def selftest() -> bool:
+def selftest(target: Path = STAGING) -> bool:
     """用分发目录里的 exe 跑自检 + 离屏渲染，证明脱离 .venv 也能启动。"""
     tmp = Path(tempfile.mkdtemp(prefix="tabbit-guard-dist-"))
     try:
         data = tmp / "data"
-        exe = DIST / "TabbitGuard.exe"
+        exe = target / "TabbitGuard.exe"
         t0 = time.monotonic()
         proc = subprocess.run([str(exe), "--data-dir", str(data), "--selfcheck"],
-                              cwd=str(DIST), capture_output=True, text=True, timeout=150,
+                              cwd=str(target), capture_output=True, text=True, timeout=150,
                               encoding="utf-8", errors="replace")
         log = data / "events.jsonl"
         report = {}
         if log.exists():
-            for line in log.read_text(encoding="utf-8").splitlines():
+            for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
                 try:
                     evt = json.loads(line)
                 except Exception:
@@ -226,7 +235,7 @@ def selftest() -> bool:
                     report = evt
         png = tmp / "preview.png"
         proc2 = subprocess.run([str(exe), "--data-dir", str(data), "--preview", str(png)],
-                               cwd=str(DIST), capture_output=True, text=True, timeout=90,
+                               cwd=str(target), capture_output=True, text=True, timeout=90,
                                encoding="utf-8", errors="replace")
         png_ok = png.exists() and png.stat().st_size > 10_000
         print(f"[selftest] --selfcheck 退出码 {proc.returncode}，{report.get('summary', '无记录')}")
@@ -247,6 +256,38 @@ def selftest() -> bool:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def publish(target: Path = STAGING) -> bool:
+    """把自检通过的分发目录原子替换到安装位置；失败则回滚。"""
+    if not (target / "TabbitGuard.exe").exists():
+        print("[publish] 暂存目录没有 exe，拒绝替换")
+        return False
+    if BACKUP.exists():
+        shutil.rmtree(BACKUP, ignore_errors=True)
+    moved_old = False
+    try:
+        if DIST.exists():
+            DIST.rename(BACKUP)
+            moved_old = True
+        target.rename(DIST)
+    except OSError as exc:
+        print(f"[publish] 替换失败：{type(exc).__name__}: {exc}")
+        if moved_old and not DIST.exists() and BACKUP.exists():
+            try:
+                BACKUP.rename(DIST)
+                print("[publish] 已回滚到上一版")
+            except OSError as exc2:
+                print(f"[publish] 回滚也失败，请手动把 {BACKUP} 改回 {DIST}：{exc2}")
+        return False
+    if BACKUP.exists():
+        shutil.rmtree(BACKUP, ignore_errors=True)
+    # 清掉空的暂存根目录
+    try:
+        target.parent.rmdir()
+    except OSError:
+        pass
+    return True
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-selftest", action="store_true")
@@ -258,6 +299,8 @@ def main(argv=None) -> int:
         return 1
     if not args.no_selftest and not selftest():
         print("分发目录自检失败")
+        return 1
+    if not publish():
         return 1
     print(f"\n完成：{DIST}")
     return 0

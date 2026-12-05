@@ -6,4 +6,5 @@ pywebview==6.2.1
 pythonnet==3.2.1
 pillow==11.3.0
 pystray==0.19.5
+pyinstaller==6.22.3
 pytest==8.4.2

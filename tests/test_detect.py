@@ -98,17 +98,17 @@ def test_unfocused_browser_not_counted():
     assert p.reason == "浏览器不在前台"
 
 
-def test_only_foreground_active_window_counts():
-    """计时口径：只有“浏览器在前台 + 用户在场 + 未最小化”才累计，后台/挂机都不算。"""
+def test_only_foreground_window_counts():
+    """计时口径：只看浏览器是否在前台；后台/最小化暂停，前台继续（空闲不影响）。"""
     cfg = Config()
-    # 前台 + 在场 → 算
+    # 前台 → 算（即使手一直不动）
     assert evaluate(procs(), wins(), cfg, foreground_pid=MAIN, idle_sec=3).counts is True
     # 在后台（别的程序在前台）→ 不算
     assert evaluate(procs(), wins(), cfg, foreground_pid=2024, idle_sec=3).counts is False
     # 最小化 → 不算（哪怕 foreground 未知时按“是”处理）
     assert evaluate(procs(), wins(minimized=True), cfg, foreground_pid=MAIN, idle_sec=3).counts is False
-    # 前台但人走了（90 秒无输入）→ 不算
-    assert evaluate(procs(), wins(), cfg, foreground_pid=MAIN, idle_sec=120).counts is False
+    # 前台但长时间无输入（看视频/挂机）→ 仍然算
+    assert evaluate(procs(), wins(), cfg, foreground_pid=MAIN, idle_sec=120).counts is True
 
 
 def test_unfocused_configurable():
@@ -117,22 +117,23 @@ def test_unfocused_configurable():
     assert p.detected is True and p.foreground is False and p.counts is True
 
 
-def test_idle_over_90_seconds_not_counted():
+def test_idle_foreground_still_counts():
+    """新口径：前台就是计时依据，空闲 120 秒不再停表。"""
     p = evaluate(procs(), wins(), Config(), foreground_pid=MAIN, idle_sec=120)
-    assert p.counts is False
-    assert "无输入" in p.reason
+    assert p.counts is True
+    assert p.reason == "正常"
 
 
 def test_idle_but_media_playing_counts():
-    """看视频手不动：90 秒无输入但有媒体在播 → 仍然计时（否则永远不打断）。"""
+    """看视频手不动：前台仍然计时（媒体开关不再参与判定）。"""
     p = evaluate(procs(), wins(), Config(), foreground_pid=MAIN, idle_sec=150, media_playing=True)
     assert p.counts is True
 
 
-def test_media_exempt_can_be_disabled():
+def test_media_exempt_setting_does_not_change_counts():
     p = evaluate(procs(), wins(), Config(media_exempt=False), foreground_pid=MAIN,
                  idle_sec=150, media_playing=True)
-    assert p.counts is False
+    assert p.counts is True
 
 
 def test_focus_debounce_defaults():

@@ -89,7 +89,9 @@ class ProcWatch:
         group = {p.pid for p in procs if normalize_process_name(p.name) in names}
         roots = {pid for pid in group if int(getattr(by_pid.get(pid), "parent", 0) or 0) not in group}
         new_roots = roots - self.known
-        self.known |= {p.pid for p in procs}
+        # 只保留“当前还在跑”的进程：PID 会被系统复用，旧集合只增不减会把新的
+        # 浏览器根进程误当成“启动时就在的祖父进程”，导致漏记 gate_ticket/bypass。
+        self.known = {p.pid for p in procs}
         events: list[dict] = []
         for pid in sorted(new_roots):
             exe = by_pid[pid].exe or pid_exe(pid)

@@ -1,6 +1,7 @@
 """落盘与日汇总单测。"""
 from __future__ import annotations
 
+import os
 import time
 
 from guard.store import Store, human_duration, local_date, mmss
@@ -75,6 +76,27 @@ def test_corrupt_events_are_skipped(tmp_path):
     assert st.summary().watched_sec == 100
 
 
+def test_invalid_utf8_and_non_object_lines_are_tolerated(tmp_path):
+    """强杀/编码异常可能留下坏字节或合法 JSON 非对象行：不能把打断页/面板查询弄崩。"""
+    st = Store(tmp_path)
+    st.log("watch", seconds=100)
+    with st.events_path.open("ab") as f:
+        f.write(b"\xff\xfe broken\n")                 # 非法 UTF-8
+        f.write(b"123\n")                             # 合法 JSON 但不是对象
+        f.write(('{"date": "%s", "type": "watch", "seconds": "oops"}\n'
+                 % local_date()).encode("utf-8"))     # 字段类型错误
+    s = st.summary()
+    assert s.watched_sec == 100
+    assert isinstance(s.to_dict(), dict)
+
+
+def test_state_write_is_atomic_and_ignores_bad_disk(tmp_path):
+    st = Store(tmp_path)
+    st.save_state({"saved_epoch": 1.0, "machine": {}})
+    assert st.load_state()["saved_epoch"] == 1.0
+    assert not list(tmp_path.glob("state.json.*.tmp"))
+
+
 def test_quiz_record_per_day_jsonl(tmp_path):
     st = Store(tmp_path)
     path = st.record_quiz({
@@ -112,3 +134,33 @@ def test_quiz_keeps_history_across_days(tmp_path):
     st.record_quiz({"q1": True, "q2": True, "q3": False})
     assert len(st.read_quiz("2026-11-05")) == 1
     assert len(st.read_quiz()) == 1
+
+
+def test_log_has_mono_and_pid(tmp_path):
+    """每条事件都带单调时钟与进程号：排查卡顿/多进程写入时可直接对账。"""
+    st = Store(tmp_path)
+    evt = st.log("snapshot", phase="counting")
+    assert isinstance(evt["mono"], float) and evt["mono"] > 0
+    assert evt["pid"] == os.getpid()
+
+
+def test_summary_cache_hits_and_invalidates(tmp_path):
+    """日志加密后 summary 会被高频调用：文件没变走缓存，新事件到了必须重算。"""
+    st = Store(tmp_path)
+    st.log("watch", seconds=100)
+    first = st.summary()
+    assert first.watched_sec == 100
+    assert st.summary() is first                    # 文件签名未变 → 直接复用
+    st.log("watch", seconds=50)
+    assert st.summary().watched_sec == 150          # 增长后必须重算
+
+
+def test_unknown_events_do_not_affect_summary(tmp_path):
+    """snapshot / presence_change / ipc / error 只是诊断日志，不能进今日统计。"""
+    st = Store(tmp_path)
+    st.log("watch", seconds=10)
+    for kind in ("snapshot", "presence_change", "ipc", "error"):
+        st.log(kind, phase="counting", counts=True)
+    s = st.summary()
+    assert s.watched_sec == 10
+    assert s.interrupts == 0 and s.sessions == 0 and s.extends == 0

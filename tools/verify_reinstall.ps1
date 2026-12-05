@@ -440,12 +440,24 @@ try {
 # 5) 自检记录的 exe_mtime 等于新构建时间（防假绿唯一判据）
 # =====================================================================
 try {
-  $jsonl = Join-Path $DataDir 'logs\boot-selfcheck.jsonl'
-  if (-not (Test-Path -LiteralPath $jsonl)) { throw "自检记录不存在: $jsonl" }
-  $line = Get-Content -LiteralPath $jsonl -Tail 1 -Encoding UTF8
-  if (-not $line) { throw "自检记录是空文件" }
-  $rec = $line | ConvertFrom-Json
-  if (-not $rec.exe_mtime) { throw "最后一行没有 exe_mtime 字段" }
+  # 产品代码把自检结果写在 events.jsonl 的 selfcheck 事件里（不再有 boot-selfcheck.jsonl）。
+  $jsonl = Join-Path $DataDir 'events.jsonl'
+  if (-not (Test-Path -LiteralPath $jsonl)) { throw "事件记录不存在: $jsonl" }
+  $rec = $null
+  # 不能只读末尾 N 行：启动后每 10 秒写一条 snapshot，selfcheck 很快就会被挤出尾部。
+  $reader = [System.IO.File]::OpenText($jsonl)
+  try {
+    while ($null -ne ($line = $reader.ReadLine())) {
+      if (-not $line) { continue }
+      if ($line -notmatch '"type"\s*:\s*"selfcheck"') { continue }
+      try { $evt = $line | ConvertFrom-Json } catch { continue }
+      if ($evt.type -eq 'selfcheck') { $rec = $evt }
+    }
+  } finally {
+    $reader.Close()
+  }
+  if ($null -eq $rec) { throw "事件里没有 selfcheck 记录" }
+  if (-not $rec.exe_mtime) { throw "selfcheck 事件没有 exe_mtime 字段" }
   $recMtime = [datetime]::Parse([string]$rec.exe_mtime)
   $bld = Get-Item -LiteralPath $buildExePath -ErrorAction Stop
   $sameAsBuild = Test-TimeEqual -A $recMtime -B $bld.LastWriteTime
