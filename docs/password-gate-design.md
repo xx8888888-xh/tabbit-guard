@@ -444,7 +444,7 @@ def browser_procs(cfg):
 ## 8. 本地 git init（不建远端）
 
 ```powershell
-cd C:\Users\xx\Documents\Trae-CN\temp_20261106_05\tedx-guard
+cd C:\Users\xx\Documents\TraeCN\tedx-guard
 git init
 # .gitignore 至少包含：
 #   dist/
